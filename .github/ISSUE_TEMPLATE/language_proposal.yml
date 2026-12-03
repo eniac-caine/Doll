@@ -1,0 +1,40 @@
+name: Language proposal (idea stage)
+description: Start a discussion about changing the Doll language itself.
+title: "[Proposal idea]: "
+labels: ["language-design", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this to test an idea before writing a full Doll Proposal.
+        If maintainers think it's promising, you'll be invited to write one following
+        [docs/proposals/README.md](https://github.com/eniac-caine/Doll/blob/main/docs/proposals/README.md).
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences describing the change.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: What finance problem does it solve, and for whom?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: Doll code showing the change, before and after.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: simplicity
+    attributes:
+      label: Does it keep Doll simple?
+      description: How would a commerce student and a quant engineer each experience this change?
+    validations:
+      required: true

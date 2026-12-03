@@ -199,8 +199,17 @@ The compiler is written in **Rust** and generates native code through **LLVM**.
 
 ## Contributing
 
-Doll is at an early stage, and ideas are welcome. Please open an issue to discuss
-language design, finance use cases, or the compiler.
+Doll is at an early stage, and contributions are welcome: ideas, documentation, finance
+use cases and, soon, compiler code.
+
+- [**CONTRIBUTING.md**](CONTRIBUTING.md): how to contribute (fork or branch, pull requests, commit style, sign-off)
+- [**Doll Proposals**](docs/proposals/README.md): how to propose changes to the language itself
+- [**Code of Conduct**](CODE_OF_CONDUCT.md): how we treat each other
+- [**Governance**](GOVERNANCE.md): who decides what, and how
+- [**Security policy**](SECURITY.md): how to report security and correctness problems privately
+- [**Support**](SUPPORT.md): where to ask questions
+
+`main` is protected: every change from contributors arrives through a reviewed pull request.
 
 ## License
 

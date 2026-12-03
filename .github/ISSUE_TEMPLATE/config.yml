@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question or share an idea
+    url: https://github.com/eniac-caine/Doll/discussions
+    about: Questions and open-ended ideas belong in GitHub Discussions.
+  - name: Report a security problem
+    url: https://github.com/eniac-caine/Doll/security/advisories/new
+    about: Please report security problems privately, never in a public issue.
