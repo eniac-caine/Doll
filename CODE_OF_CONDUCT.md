@@ -30,9 +30,15 @@ We commit to:
 
 ## Reporting
 
-If you experience or witness unacceptable behaviour, report it privately to the project
-maintainer, [@eniac-caine](https://github.com/eniac-caine), through GitHub. A dedicated
-contact address will be published here.
+If you experience or witness unacceptable behaviour, report it through GitHub:
+
+- **To report privately:** use GitHub's **Report content** option. Open the **…** menu
+  on the comment, issue, pull request or discussion and choose **Report content**, or
+  [report the account](https://docs.github.com/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam).
+  These reports go to GitHub's Trust & Safety team, not to other contributors.
+- **To raise it with the project:** mention the project maintainer,
+  [@eniac-caine](https://github.com/eniac-caine), in the issue, pull request or discussion
+  concerned. Don't include private details there; use **Report content** for those.
 
 Every report is reviewed promptly, fairly and in confidence. Reporters will not face
 retaliation. If a report involves a maintainer, that maintainer takes no part in handling it.
