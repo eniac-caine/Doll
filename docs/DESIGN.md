@@ -47,8 +47,8 @@ File extension: `.doll`. Status: **design draft, version 0.1.**
 13. Missing values
 14. When a formula can fail
 15. Dates
-16. Built-in finance, statistics and maths
-17. Using other files
+16. Maths, statistics and finance
+17. Modules and libraries
 18. Tests
 19. Safety: everything Rust gives, without the hard parts
 20. When something is wrong
@@ -631,48 +631,351 @@ if late > 0 {
 | `30 days before d` | An earlier date |
 | `days between a and b` | Number of days (a `whole`) |
 | `today` | Today's date |
-| `is business day d` | Yes if `d` isn't a weekend or holiday |
+| `is business day d` | Yes if `d` isn't a weekend or holiday (holiday calendars: module `dates`) |
 
 ---
 
-## 16. Built-in finance, statistics and maths
+## 16. Maths, statistics and finance
 
-Written the way you would say them:
+Doll's maths covers everyday arithmetic, trigonometry, calculus (derivatives and
+integrals), solving equations, matrices and vectors, convolution, statistics and finance.
 
-| Task | Write |
+### 16.1 How the maths is organised
+
+| Part | How you get it | Contents |
+|---|---|---|
+| Built into the language | Always available | Calculation symbols, `round`, list words (`total of`, `average of`, …), `derivative of`, `integral of`, `solve`, `matrix` |
+| Basic maths | Always available | `sqrt`, `abs`, `power`, `exp`, `log`, `min`, `max`, `quotient`, `remainder`, `pi`, `e` |
+| Standard library modules | `use maths;`, `use stats;`, … (§17) | Everything else: trigonometry, matrix functions, signals, statistics, finance, random numbers |
+
+Doll writes core operations as English phrases and named functions as calls such as `sin(x)` or `pmt(...)`.
+
+### 16.2 Precision rules
+
+| Kind | Rule |
 |---|---|
-| Total | `total of payments` |
-| Average | `average of returns` |
-| Largest / smallest | `largest of sales`, `smallest of sales` |
-| How many | `count of invoices` |
-| Middle value | `median of prices` |
-| Spread | `standard deviation of returns`, `variance of returns` |
+| `decimal` | Exact for `+ - *`. Division and functions whose results have endless digits (such as `sqrt`, `sin` or `log`) are **correctly rounded to 34 significant digits**. |
+| `approximate` | IEEE binary64. Doll's own correctly rounded maths functions give the same result on every machine. |
+| Money and percent | Accepted only where the result still makes financial sense (§16.4, §16.6). `sin(5 USD)` is a compile error. |
 
-Finance and maths functions work like Excel functions:
-
-| Area | Functions |
-|---|---|
-| Loans and investments | `pmt`, `pv`, `fv`, `npv`, `irr`, `xnpv`, `xirr`, `compound` |
-| Everyday maths | `sqrt`, `abs`, `power`, `exp`, `log`, `min`, `max`, `quotient`, `remainder` |
-| Statistics | `percentile`, `correlation`, `covariance`, `regression`, `zscore` |
-| Random numbers (for simulations) | `random with seed`, `next normal from`, `next uniform from` |
-| Fixed income (later) | `bond_price`, `bond_yield`, `duration`, `convexity`, `accrued_interest` |
-| Derivatives (later) | `black_scholes`, `delta`, `gamma`, `vega`, `theta` |
-| Risk (later) | `returns`, `volatility`, `drawdown`, `sharpe`, `value_at_risk` |
-
-Every maths function works with `decimal` (exact to 34 digits) and with `approximate` (hardware speed).
-
----
-
-## 17. Using other files
-
-Large work can be split across files. `use` brings in the formulas, records and choices from another file:
+### 16.3 Everyday maths and trigonometry
 
 ```doll
-use "tax_rules.doll";
+use maths;
 
-gst is gst_for(invoice_total);
+h is sqrt(3 ^ 2 + 4 ^ 2);            // 5
+angle is atan2(1, 1);                 // 0.7853981633974483096156608458198757 (pi / 4)
+s is sin(pi / 6);                     // 0.5
+d is degrees(angle);                  // 45
 ```
+
+| Area | Functions (module `maths`) |
+|---|---|
+| Trigonometry | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` |
+| Hyperbolic | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
+| Angles | `degrees(radians)`, `radians(degrees)`. Angles are in radians unless converted. |
+| Powers and logs | `cbrt`, `root(x, n)`, `ln`, `log10`, `log2`, `exp` |
+| Whole numbers | `factorial`, `choose(n, k)`, `gcd`, `lcm` |
+| Rounding helpers | `floor`, `ceiling`, `truncate`, `sign` |
+| Special functions | `erf`, `erfc`, `gamma`, `beta`, `normal_cdf`, `normal_pdf`, `inverse_normal_cdf` |
+
+Inputs outside a function's domain, such as `sqrt(-1)` or `log(0)`, stop the program with a
+plain-English message. Use `or else` to supply a fallback instead.
+
+### 16.4 Calculus: derivatives and integrals
+
+`by` introduces the variable to work with. The expression after `of` can be any
+calculation, including calls to your own formulas.
+
+```doll
+slope is derivative of x ^ 3 + 2 * x by x at 2;            // 14
+curve is second derivative of x ^ 3 by x at 2;             // 12
+area is integral of x ^ 2 by x from 0 to 3 or stop;        // 9
+```
+
+Real finance uses:
+
+```doll
+use finance;
+
+// Duration of a bond: how its price moves when the rate changes
+change is derivative of bond_price(1000 USD, 5%, r, 10) by r at 4%;
+
+// Delta and gamma of an option, from your own pricing formula
+delta is derivative of call_price(s, 105 USD, 5%, 20%, 1) by s at 100 USD;
+gamma is second derivative of call_price(s, 105 USD, 5%, 20%, 1) by s at 100 USD;
+
+// Several inputs at once
+slopes are gradient of risk(a, b) by a, b at 0.4, 0.6;     // a list of 2 values
+```
+
+| Form | Meaning |
+|---|---|
+| `derivative of E by x at v` | dE/dx at x = v |
+| `second derivative of E by x at v` | d²E/dx² at x = v |
+| `gradient of E by x, y at a, b` | The list of partial derivatives |
+| `integral of E by x from a to b` | The definite integral. It can fail, so it must be handled. |
+
+**How it works**
+
+- **Derivatives use automatic differentiation.** The compiler differentiates the
+  calculation exactly as written, through every formula it calls, so there is no step
+  size to choose and no approximation error. The result is as precise as the number
+  kind allows: 34 digits for `decimal`. A derivative never fails.
+- **Integrals use adaptive Gauss–Kronrod quadrature** with a fixed maximum amount of work,
+  so every program still finishes. The default target is a relative error below
+  10⁻²⁰ for `decimal` and 10⁻¹² for `approximate`. Change it with `with tolerance`:
+  `integral of f(x) by x from 0 to 1 with tolerance 0.000001 or stop;`
+  If the target can't be met, for example because the function jumps to infinity, the
+  integral **fails** and must be handled with `or else` or `or stop`.
+  Infinite limits are allowed: `from 0 to infinity`.
+- **Units follow the calculation rules.** A derivative divides units: the derivative of
+  money by money is a `decimal`, and the derivative of money by a percent is money.
+  An integral multiplies units: money integrated over a `decimal` is money, and money
+  integrated over money is a compile error.
+
+### 16.5 Solving equations
+
+`solve` finds the value that makes an equation true. It always works within limits,
+so it may not find an answer, and it must be handled:
+
+```doll
+use finance;
+
+flows are -1000 USD, 300 USD, 400 USD, 500 USD;
+rate is solve npv(r, flows) == 0 USD by r between -99% and 100% or stop;    // the IRR: about 8.90%
+
+root is solve x ^ 2 == 2 by x starting at 1 or else 0;    // 1.414213562373095048801688724209698
+```
+
+| Form | Method | Guarantee |
+|---|---|---|
+| `solve E1 == E2 by x between a and b` | Bracketing (Brent's method) | Finds a root if the two ends give opposite signs; otherwise fails |
+| `solve E1 == E2 by x starting at v` | Newton's method, using an exact derivative (§16.4) | Fast, but fails if it doesn't converge within the step limit |
+
+`minimise E by x between a and b` and `maximise` work the same way. Optimisation with several variables is planned (§25).
+
+### 16.6 Matrices and vectors
+
+Inside `matrix { }`, each row ends with `;`:
+
+```doll
+a is matrix {
+    2, 1;
+    1, 3;
+}
+v are 3, 5;                      // a list of numbers works as a vector
+
+p is a * a;                      // matrix product
+t is transpose of a;
+d is determinant of a;           // 5
+x is solve a with v or stop;     // solves a * x = v: 0.8, 1.4
+inv is inverse of a or stop;     // fails if the matrix is singular
+n is item 2, 1 of a;             // row 2, column 1: 1
+```
+
+| Operation | Write |
+|---|---|
+| Create | `matrix { … }`, `identity 3`, `zeros 2 by 3`, `matrix from rows r1, r2` |
+| Size | `rows of m`, `columns of m` |
+| Read an element | `item r, c of m`. Positions start at 1. |
+| Arithmetic | `+`, `-`, matrix product `*`, number × matrix, matrix × vector |
+| Element by element | `elementwise product of a and b`, `elementwise quotient of a and b` |
+| Shape | `transpose of m`, `row 2 of m`, `column 1 of m` |
+| Linear algebra | `determinant of m`, `inverse of m`, `solve m with v` (both can fail) |
+| Vectors | `dot of u and v`, `norm of v`, `cross of u and v` |
+| Decompositions (module `matrix`) | `cholesky`, `lu`, `qr`, `eigenvalues`, `eigenvectors`, `svd` |
+| Statistics (module `stats`) | `covariance matrix of`, `correlation matrix of` |
+
+**Rules**
+
+- Every element of a matrix has the same kind and unit. A money matrix holds one currency.
+- Sizes are checked at compile time when they're known. Otherwise a size mismatch stops
+  the program with a message giving both sizes.
+- `decimal` matrices are exact for `+ - *`. `approximate` matrices use optimised machine
+  routines and are deterministic, but don't promise bit-for-bit equality with other libraries.
+- Matrices are values, like everything in Doll: `b is a;` gives an independent copy.
+  The compiler avoids real copying where it can prove it isn't needed.
+
+Example: correlated random numbers for a Monte Carlo simulation:
+
+```doll
+use matrix;
+use random;
+
+corr is matrix {
+    1.0, 0.6;
+    0.6, 1.0;
+} as approximate;
+
+l is cholesky(corr) or stop;
+gen is random with seed 42;
+shocks are next normal from gen, next normal from gen;
+correlated is l * shocks;
+```
+
+### 16.7 Convolution and signals
+
+```doll
+use signal;
+
+weights are 0.25, 0.5, 0.25;
+smoothed is convolve prices with weights;        // full discrete convolution
+ma is moving average of prices over 20;
+same_size is convolve prices with weights keeping size;
+```
+
+| Function (module `signal`) | Meaning |
+|---|---|
+| `convolve a with b` | Discrete convolution (length `count of a + count of b - 1`) |
+| `… keeping size` | The centred part, as long as `a` |
+| `correlate a with b` | Cross-correlation |
+| `moving average of x over n`, `exponential average of x with weight w` | Smoothing |
+| `difference of x`, `cumulative total of x` | Changes and running totals |
+| `lag x by n` | Shifts a series. The first `n` values are `missing`. |
+
+For `decimal`, convolution is exact. For `approximate` lists, Doll may use the FFT
+internally for speed. Spectral analysis (a public FFT, which needs complex numbers) is planned (§25).
+
+### 16.8 Statistics
+
+| Area | Write (module `stats` unless shown) |
+|---|---|
+| Built in | `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of` |
+| Spread | `standard deviation of`, `variance of`, `range of` |
+| Position | `percentile(x, 95%)`, `quartiles of`, `zscore` |
+| Relationship | `correlation`, `covariance`, `regression` (gives intercept, slope and R²) |
+| Distributions | `normal_cdf`, `normal_pdf`, `inverse_normal_cdf`, `t_cdf`, `chi_square_cdf` |
+| Random numbers (module `random`) | `random with seed`, `next normal from`, `next uniform from`. Seeded, so results can be reproduced. |
+
+### 16.9 Finance
+
+| Area | Functions (module `finance`) |
+|---|---|
+| Loans and investments | `pmt`, `pv`, `fv`, `npv`, `irr`, `xnpv`, `xirr`, `compound`, `amortisation` |
+| Fixed income | `bond_price`, `bond_yield`, `duration`, `convexity`, `accrued_interest` |
+| Derivatives | `black_scholes`, `delta`, `gamma`, `vega`, `theta`, `rho`, `implied_volatility` |
+| Risk | `returns`, `volatility`, `drawdown`, `sharpe`, `value_at_risk` |
+
+Many of these are written in Doll itself, on top of `derivative of`, `solve` and
+`matrix`. Their source code shows exactly how each figure is calculated.
+
+---
+
+## 17. Modules and libraries
+
+### 17.1 Every file is a module
+
+A `.doll` file can share formulas, records, choices and constants with other files.
+You mark what other files may use with `shared`. Anything else stays private to its file.
+
+```doll
+// loans.doll
+
+shared record Loan {
+    amount as money;
+    yearly_rate as percent;
+    months as whole;
+}
+
+shared formula monthly_payment(loan as Loan) {
+    r is monthly_rate(loan.yearly_rate);
+    growth is (1 + r) ^ loan.months;
+    answer round loan.amount * r * growth / (growth - 1) to 2 decimals;
+}
+
+formula monthly_rate(yearly as percent) {      // private: only loans.doll can use it
+    answer yearly / 12;
+}
+
+shared max_term is 480 as whole;               // a shared constant
+```
+
+### 17.2 Using other files
+
+```doll
+// main.doll
+
+use "loans.doll";                                // everything loans.doll shares
+use monthly_payment, Loan from "loans.doll";     // only these names
+use "tax/india.doll" as india;                   // under a prefix
+
+home is Loan with amount 200_000 USD, yearly_rate 6%, months 360;
+show monthly_payment(home);                      // 1199.10 USD
+show india.gst_for(1000 INR);
+```
+
+| Form | Brings in |
+|---|---|
+| `use "file.doll";` | Every shared name, used directly |
+| `use a, b from "file.doll";` | Only the names listed |
+| `use "file.doll" as x;` | Every shared name, used as `x.name` |
+| `use a as b from "file.doll";` | One name under a new name |
+
+**Rules**
+
+- Paths are relative to the file that contains the `use`.
+- A file that other files use may contain only definitions: formulas, records, choices,
+  `test`s and `is` constants. Statements such as `show` or `starts at` belong in the file
+  you run. Using a file therefore never runs any code.
+- Files can't use each other in a circle. The compiler shows the circle it found.
+- If two `use`s bring in the same name, it's a compile error. Fix it with `from` or `as`.
+- Using a name that a file doesn't share gives an error that names the file and says
+  the name isn't shared.
+
+### 17.3 The standard library
+
+Library names are written without quotes:
+
+```doll
+use maths;                    // the whole module
+use sin, cos from maths;      // only some names
+use finance as fin;           // under a prefix: fin.npv(...)
+```
+
+| Module | Contents |
+|---|---|
+| `maths` | Trigonometry, logs, special functions (§16.3) |
+| `matrix` | Decompositions: Cholesky, LU, QR, eigenvalues, SVD (§16.6) |
+| `signal` | Convolution, moving averages, series tools (§16.7) |
+| `stats` | Statistics and distributions (§16.8) |
+| `random` | Seeded random numbers |
+| `finance` | Loans, fixed income, derivatives, risk (§16.9) |
+| `dates` | Calendars, business days, day-count conventions |
+| `text` | Working with text |
+
+### 17.4 Packages: libraries from other people
+
+A **package** is a folder of Doll files with a `doll.toml` file that describes it:
+
+```toml
+[package]
+name = "loan_tools"
+version = "0.1.0"
+
+[dependencies]
+bank_holidays = "2.1"
+```
+
+```
+doll new loan_tools          # create a package
+doll add bank_holidays       # add a dependency
+doll build                   # fetch, check and build everything
+```
+
+```doll
+use bank_holidays;            // a package is used like a standard library module
+```
+
+- `doll.lock` records the exact version of every dependency, so a build gives the
+  same result on every machine and every year.
+- A package's public names are what its files `share`.
+- Packages are plain Doll and follow every Doll rule. No package can bring in
+  unsafe code or break the language's guarantees.
+- A public package registry is planned (§25). Until then, dependencies come from
+  Git URLs or local paths.
+
+(In Rust terms: files are modules, `shared` is `pub`, packages are crates, and `doll.toml` / `doll.lock` work like Cargo's.)
 
 ---
 
@@ -718,7 +1021,7 @@ the same guarantees and **keeps the hard parts inside the compiler.**
 | No `unsafe` escape hatch | Bypassing the rules | Doll has no unsafe mode at all | Nothing |
 | Fearless concurrency | Data races | Parallel work is safe by design (roadmap) | `at the same time` |
 | Predictable performance | Latency spikes | `realtime` formulas | `realtime formula` |
-| Modules | Giant files | `use` | `use "file.doll";` |
+| Modules, `pub`, crates, Cargo | Giant files, name clashes, unrepeatable builds | Files are modules; `shared` marks what they export; packages with a lock file | `use`, `shared`, `doll add` |
 | Built-in tests | Untested code | `test` and `expect` | `test "…" { … }` |
 | Cargo tool | Messy builds | The `doll` command | `doll run`, `doll build`, `doll test` |
 | Helpful compiler errors | Confusing messages | Errors in plain English | Nothing |
@@ -905,6 +1208,8 @@ for each month_sales in sales {
 ```doll
 // option_mc.doll
 
+use random;
+
 formula call_price(spot as approximate, strike as approximate,
                    rate as approximate, vol as approximate,
                    years as approximate, paths as whole) {
@@ -990,6 +1295,13 @@ source (.doll)
 
 `doll run` uses the same pipeline and runs the result straight away.
 
+`derivative of` is a compiler transformation: the kind checker builds the derivative of
+the calculation (forward-mode automatic differentiation) through every formula it calls.
+`integral of`, `solve` and the matrix routines are runtime library code with fixed work limits.
+
+Modules: the name checker loads every `use`d file and package once, rejects circles and
+clashes, and checks `shared`. Each module is checked once and cached, so large projects rebuild quickly.
+
 ### How values are stored
 
 | Doll kind | Stored as |
@@ -1004,6 +1316,7 @@ source (.doll)
 | list | a block of values owned by one name |
 | record | its fields stored side by side |
 | choice | a small integer tag |
+| matrix | rows × columns values stored row by row, with the size known at compile time where possible |
 
 Optimisation: when the compiler can prove a `decimal` always holds a small whole
 number (for example a loop counter), it stores it as a machine integer. Users can't see the difference.
@@ -1041,6 +1354,7 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 | `while` loops and self-calling formulas | Every program must finish |
 | Global changeable values | Formulas can't change things outside themselves |
 | Macros, unsafe code | Too easy to misuse |
+| Formulas as values (closures, callbacks) | Not needed: `derivative of`, `integral of` and `solve` take a calculation and a `by` variable instead |
 
 ---
 
@@ -1050,10 +1364,12 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 |---|---|
 | **0.1** | `decimal`, `whole`, `approximate`, money, percent, text, yes/no, lists, `is` / `starts at`, calculations, rounding, `if`, `check`, `repeat`, `for each`, formulas, `show`, plain-English errors; `doll run` and `doll check` |
 | 0.2 | `doll build` to native programs through LLVM; records, choices, `with N decimals`, `missing`, `fail` |
-| 0.3 | Dates, the finance, statistics and maths library, random numbers, `use`, `test` |
-| 0.4 | Reading Excel, CSV and database data: `sales are read from "sales.xlsx";` |
-| 0.5 | Parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
-| 0.6 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
+| 0.3 | Modules (`use`, `shared`, `as`), dates, `test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
+| 0.4 | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
+| 0.5 | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`; reading Excel, CSV and database data: `sales are read from "sales.xlsx";` |
+| 0.6 | Parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
+| 0.7 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
+| Later | Public package registry, optimisation with several variables, complex numbers and a public FFT |
 | 1.0 | Frozen language, full test suite, published speed comparisons with C++, Rust, Java and COBOL |
 
 ---
@@ -1074,6 +1390,12 @@ These decisions are settled for version 0.1:
 | 8 | What `approximate` does on "not a number" or infinity | Stops the program with a message |
 | 9 | Name of the trading-speed marker | `realtime` |
 | 10 | How comparisons are written | Symbols: `>` `<` `>=` `<=` `==` `!=` |
+| 11 | How derivatives are calculated | Automatic differentiation: exact to the number kind's precision, with no step size |
+| 12 | How integrals and `solve` handle failure | Fixed maximum work; if the target isn't met they fail and must be handled |
+| 13 | Matrix product symbol | `*`; element by element is written `elementwise product of` |
+| 14 | How a file exports names | Only names marked `shared`; everything else is private |
+| 15 | What a used file may contain | Definitions only, so using a file never runs code |
+| 16 | Package files | `doll.toml` and `doll.lock`, as with Cargo |
 
 ---
 
@@ -1094,5 +1416,9 @@ These decisions are settled for version 0.1:
 | Lists | `item … of` `total of` `average of` `largest of` `smallest of` `count of` |
 | Dates | `days` `months` `years` `after` `before` `between` `today` |
 | Random numbers | `random with seed` `next normal from` `next uniform from` |
-| Files and tests | `use` `test` `expect` |
+| Calculus and solving | `derivative of` `second derivative of` `gradient of` `integral of` `by` `at` `from … to` `with tolerance` `infinity` `solve … by … between` `starting at` `minimise` `maximise` |
+| Matrices | `matrix` `identity` `zeros … by …` `transpose of` `determinant of` `inverse of` `solve … with` `rows of` `columns of` `row … of` `column … of` `elementwise product of` `dot of` `norm of` `cross of` |
+| Signals | `convolve … with` `keeping size` `correlate … with` `moving average of … over` |
+| Modules | `use` `from` `as` `shared` |
+| Tests | `test` `expect` |
 | Output | `show` |

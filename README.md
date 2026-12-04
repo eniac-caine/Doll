@@ -40,8 +40,8 @@ show "Total:", total;     // Total: 64.77 USD
 - [Records and choices](#records-and-choices)
 - [Missing values and failures](#missing-values-and-failures)
 - [Dates](#dates)
-- [Standard library](#standard-library)
-- [Files and tests](#files-and-tests)
+- [Maths](#maths)
+- [Modules and packages](#modules-and-packages)
 - [Safety model](#safety-model)
 - [Deliberately left out](#deliberately-left-out)
 - [How Doll is compiled](#how-doll-is-compiled)
@@ -66,6 +66,8 @@ show "Total:", total;     // Total: 64.77 USD
 | Termination | Every program terminates: no `while` loops, no recursion |
 | Determinism | The same program gives the same result on every machine |
 | Execution | `doll run` runs a program straight away; `doll build` compiles a native binary through LLVM. Both behave identically. |
+| Modules | Every file is a module; `shared` exports names; packages with `doll.toml` and a lock file |
+| Maths | Trigonometry, automatic differentiation, integration, equation solving, matrices, convolution, statistics, finance |
 | Source files | `.doll`, UTF-8 |
 
 ---
@@ -309,26 +311,123 @@ Doll also provides `months`, `years`, `before`, `today` and `is business day`.
 
 ---
 
-## Standard library
+## Maths
+
+Doll's maths goes well beyond arithmetic. Core operations are part of the language;
+named functions live in standard library modules.
+
+**Trigonometry and special functions** (module `maths`)
+
+```doll
+use maths;
+
+s is sin(pi / 6);                 // 0.5
+angle is atan2(1, 1);             // pi / 4
+d is degrees(angle);              // 45
+```
+
+`sin` `cos` `tan` `asin` `acos` `atan` `atan2`, hyperbolic functions, `ln` `log10` `exp` `root`,
+`factorial` `choose` `gcd`, `erf` `gamma` `normal_cdf` `inverse_normal_cdf` and more. For
+`decimal` values, results are correctly rounded to 34 digits.
+
+**Calculus.** `by` names the variable. Any calculation works, including calls to your own formulas.
+
+```doll
+slope is derivative of x ^ 3 + 2 * x by x at 2;          // 14
+curve is second derivative of x ^ 3 by x at 2;           // 12
+area is integral of x ^ 2 by x from 0 to 3 or stop;      // 9
+
+delta is derivative of call_price(s, 105 USD, 5%, 20%, 1) by s at 100 USD;
+slopes are gradient of risk(a, b) by a, b at 0.4, 0.6;
+```
+
+- Derivatives use **automatic differentiation**: they're exact to the number kind's
+  precision, with no step size to choose, and they never fail.
+- Integrals use adaptive Gauss–Kronrod quadrature with a fixed limit on work. If the
+  accuracy target can't be met, the integral fails and must be handled.
+- Units carry through: a derivative divides units and an integral multiplies them.
+
+**Solving equations**
+
+```doll
+rate is solve npv(r, flows) == 0 USD by r between -99% and 100% or stop;   // an IRR
+root is solve x ^ 2 == 2 by x starting at 1 or else 0;                     // 1.414213…
+```
+
+`solve` uses Brent's method between two limits, or Newton's method from a starting point.
+`minimise` and `maximise` work the same way.
+
+**Matrices and vectors**
+
+```doll
+a is matrix {
+    2, 1;
+    1, 3;
+}
+v are 3, 5;
+
+d is determinant of a;              // 5
+x is solve a with v or stop;        // 0.8, 1.4
+p is a * transpose of a;            // matrix product
+```
+
+- Matrix operations: `inverse of`, `identity`, `zeros … by …`, `item r, c of m`, `elementwise product of`.
+- Vector operations: `dot of`, `norm of`, `cross of`.
+- Module `matrix` adds `cholesky`, `lu`, `qr`, `eigenvalues` and `svd`.
+- Sizes are checked at compile time when known.
+
+**Convolution and series** (module `signal`): `convolve a with b`, `correlate a with b`,
+`moving average of x over n`, `difference of`, `cumulative total of`, `lag x by n`.
+
+**Statistics** (module `stats`) and **finance** (module `finance`)
 
 | Area | Examples |
 |---|---|
-| Aggregates | `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of` |
-| Statistics | `standard deviation of`, `variance of`, `percentile`, `correlation`, `regression` |
-| Finance | `pmt`, `pv`, `fv`, `npv`, `irr`, `xnpv`, `xirr`, `compound` |
-| Maths | `sqrt`, `abs`, `power`, `exp`, `log`, `min`, `max`, `quotient`, `remainder` |
+| Built in | `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of` |
+| Statistics | `standard deviation of`, `variance of`, `percentile`, `correlation`, `regression`, `covariance matrix of` |
 | Random numbers | `random with seed`, `next normal from`, `next uniform from` (seeded, reproducible) |
-| Planned | Bonds, derivatives (`black_scholes` and the Greeks), risk (`volatility`, `sharpe`, `value_at_risk`) |
-
-Every maths function works on both `decimal`, exact to 34 digits, and `approximate`, at hardware speed.
+| Finance | `pmt`, `pv`, `fv`, `npv`, `irr`, `xirr`, `bond_price`, `duration`, `black_scholes`, `implied_volatility`, `value_at_risk` |
 
 ---
 
-## Files and tests
+## Modules and packages
+
+Every `.doll` file is a module. Names marked `shared` can be used by other files;
+everything else stays private.
 
 ```doll
-use "tax_rules.doll";                 // import formulas, records and choices
+// loans.doll
+shared formula monthly_payment(loan as money, yearly_rate as percent, months as whole) {
+    r is monthly_rate(yearly_rate);
+    growth is (1 + r) ^ months;
+    answer round loan * r * growth / (growth - 1) to 2 decimals;
+}
 
+formula monthly_rate(yearly as percent) {        // private to loans.doll
+    answer yearly / 12;
+}
+```
+
+```doll
+// main.doll
+use "loans.doll";                                // every shared name
+use monthly_payment from "loans.doll";           // only some names
+use "tax/india.doll" as india;                   // under a prefix: india.gst_for(...)
+use maths;                                       // a standard library module
+use sin, cos from maths;
+
+show monthly_payment(200_000 USD, 6%, 360);      // 1199.10 USD
+```
+
+- A file that other files use may contain only definitions, so using a file never runs code.
+- Circular `use` and name clashes are compile errors.
+- **Packages** are folders with a `doll.toml`. `doll add <package>` adds a dependency, and
+  `doll.lock` pins exact versions so builds can be repeated.
+- Packages follow every Doll rule; none can bring in unsafe code.
+
+**Tests** sit next to the code they check:
+
+```doll
 test "loan payment matches the bank's figure" {
     expect monthly_payment(200_000 USD, 6%, 360) == 1199.10 USD;
 }
@@ -381,6 +480,7 @@ Problem on line 7 of shop.doll:
 | Null, exceptions | Replaced by `missing` and `fail` |
 | Pointers, manual memory, `unsafe` | Memory is managed by the compiler |
 | Classes and inheritance | Records and formulas are enough |
+| Formulas as values (closures) | Calculus and `solve` take a calculation and a `by` variable instead |
 | `while` loops, recursion | Every program must terminate |
 | Global mutable state, macros | Too easy to misuse |
 
@@ -434,7 +534,10 @@ doll test  model.doll     # run the tests in the file
 | Money | `convert … to … at` `split … into` `round` `half up` `up` `down` `to … decimals` |
 | Lists | `item … of` `total of` `average of` `largest of` `smallest of` `count of` |
 | Dates | `days` `months` `years` `after` `before` `between` `today` |
-| Files, tests, output | `use` `test` `expect` `show` |
+| Calculus and solving | `derivative of` `second derivative of` `gradient of` `integral of` `by` `at` `solve` `minimise` `maximise` |
+| Matrices | `matrix` `identity` `transpose of` `determinant of` `inverse of` `elementwise product of` `dot of` |
+| Modules | `use` `from` `as` `shared` |
+| Tests, output | `test` `expect` `show` |
 
 The full specification, including every rule, example and design decision, is in
 [**docs/DESIGN.md**](docs/DESIGN.md).
@@ -447,10 +550,11 @@ The full specification, including every rule, example and design decision, is in
 |---|---|
 | **0.1** | Lexer, parser and type checker; the three number kinds, money, percent, lists, arithmetic, rounding, `if`, `check`, loops, formulas; `doll run` and `doll check` |
 | 0.2 | Native code through LLVM; records, choices, `with N decimals`, `missing`, `fail` |
-| 0.3 | Dates, the standard library, `use`, tests |
-| 0.4 | Reading CSV, Excel and database data |
-| 0.5 | Safe parallelism; `realtime` formulas |
-| 0.6 | Market data, instruments and risk limits, with one codebase for backtest and live |
+| 0.3 | Modules (`use`, `shared`), dates, tests; `maths` (including trigonometry), `stats`, `random`, `finance` |
+| 0.4 | Derivatives, integrals, `solve`, matrices and vectors, convolution |
+| 0.5 | Packages (`doll.toml`, `doll add`); reading CSV, Excel and database data |
+| 0.6 | Safe parallelism; `realtime` formulas |
+| 0.7 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 
 ---
