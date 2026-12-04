@@ -6,6 +6,15 @@ version = 4
 name = "doll-cli"
 version = "0.1.0"
 dependencies = [
+ "doll-run",
+ "doll-syntax",
+ "doll-types",
+]
+
+[[package]]
+name = "doll-run"
+version = "0.1.0"
+dependencies = [
  "doll-syntax",
  "doll-types",
 ]

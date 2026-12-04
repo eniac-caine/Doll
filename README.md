@@ -23,9 +23,9 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its 0.1 grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). The lexer, parser and type checker work (`doll check`
-> reports grammar problems and calculations that make no financial sense); running programs comes next.
-> The examples below show how Doll *will* behave.
+> [docs/types.md](docs/types.md). Version 0.1 runs: `doll run` executes programs with exact
+> decimal arithmetic, and `doll check` reports problems without running. Features marked
+> for later versions in the [roadmap](#roadmap) are designed but not built yet.
 
 ---
 
@@ -520,15 +520,16 @@ Visual Studio C++ Build Tools):
 ```
 cargo build --release
 cargo test
-cargo run -p doll-cli -- check examples/shop.doll
+cargo run -p doll-cli -- run examples/shop.doll
 ```
 
 | Folder | Contents |
 |---|---|
 | `crates/doll-syntax` | Lexer, parser, syntax tree and plain-English error messages |
 | `crates/doll-types` | Type checker: number kinds, currencies, percentages, formulas |
+| `crates/doll-run` | Interpreter and exact 34-digit decimal arithmetic |
 | `crates/doll-cli` | The `doll` command |
-| `examples/` | Example Doll programs, checked by the test suite |
+| `examples/` | Example programs; each `.out` file holds the exact output the tests expect |
 | `docs/` | Design document, grammar and Doll Proposals |
 
 ## Tooling

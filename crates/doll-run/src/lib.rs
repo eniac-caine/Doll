@@ -1,0 +1,797 @@
+//! Runs Doll programs.
+//!
+//! This is the 0.1 interpreter behind `doll run`. It walks the syntax tree of a program
+//! that has already passed the type checker, so it only checks what can't be known
+//! before running: dividing by zero, a list position past the end, a fraction where a
+//! whole number is needed, and results too large to hold.
+
+pub mod decimal;
+mod value;
+
+pub use decimal::{ArithError, Dec, Rounding};
+pub use value::{Value, minor_units};
+
+use doll_syntax::ast::{
+    Aggregate, BinaryOp, Block, Expr, ExprKind, Param, Program, RoundMode, Stmt, StmtKind,
+    TypeKind, UnaryOp,
+};
+use doll_syntax::{Diagnostic, Span};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::io::Write;
+use std::rc::Rc;
+
+type R<T> = Result<T, Diagnostic>;
+
+/// Runs a program that parsed and passed the type checker, writing what it shows to
+/// `out`. Stops at the first problem.
+pub fn run(program: &Program, out: &mut dyn Write) -> R<()> {
+    let mut interp = Interp {
+        formulas: HashMap::new(),
+        scopes: vec![HashMap::new()],
+        out,
+    };
+    for stmt in &program.statements {
+        if let StmtKind::Formula { name, params, body } = &stmt.kind {
+            interp
+                .formulas
+                .entry(name.text.as_str())
+                .or_insert((params.as_slice(), body));
+        }
+    }
+    interp.statements(&program.statements)?;
+    Ok(())
+}
+
+enum Flow {
+    Next,
+    Answer(Value),
+}
+
+struct Interp<'p, 'o> {
+    formulas: HashMap<&'p str, (&'p [Param], &'p Block)>,
+    scopes: Vec<HashMap<&'p str, Value>>,
+    out: &'o mut dyn Write,
+}
+
+fn problem(message: impl Into<String>, span: Span) -> Diagnostic {
+    Diagnostic::new(message, span)
+}
+
+/// A problem the type checker should have prevented.
+fn internal(span: Span) -> Diagnostic {
+    problem(
+        "Doll reached a calculation it can't do. This is a bug in Doll; please report it.",
+        span,
+    )
+}
+
+fn arith_error(e: ArithError, span: Span) -> Diagnostic {
+    match e {
+        ArithError::DivideByZero => problem("You can't divide by zero.", span),
+        ArithError::Overflow => problem(
+            "This result is too large to hold exactly: decimals go up to about 10^6144.",
+            span,
+        ),
+    }
+}
+
+fn whole_overflow(span: Span) -> Diagnostic {
+    problem(
+        "This result is too large for a whole number, which goes up to 9223372036854775807.",
+        span,
+    )
+    .with_help("use a decimal number instead")
+}
+
+fn finite(x: f64, span: Span) -> R<f64> {
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(problem(
+            "This calculation has no valid approximate result: it isn't a number, or is infinite.",
+            span,
+        ))
+    }
+}
+
+/// Whether an expression is a number written directly, such as `1` or `-0.5`.
+fn is_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Number(_) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Negate,
+            operand,
+        } => is_literal(operand),
+        _ => false,
+    }
+}
+
+/// The exact value of a plain number or percentage.
+fn exact(v: &Value) -> Option<Dec> {
+    match v {
+        Value::Decimal(d) | Value::Percent(d) => Some(*d),
+        Value::Whole(n) => Some(Dec::from_i64(*n)),
+        _ => None,
+    }
+}
+
+/// Makes both sides the same number kind. Written numbers take the other side's kind;
+/// otherwise a whole number becomes a decimal.
+fn adapt(l: Value, r: Value, l_lit: bool, r_lit: bool) -> (Value, Value) {
+    use Value::*;
+    match (&l, &r) {
+        (Whole(_), Decimal(d)) if r_lit && d.to_i64().is_some() => {
+            (l, Whole(d.to_i64().unwrap_or(0)))
+        }
+        (Decimal(d), Whole(_)) if l_lit && d.to_i64().is_some() => {
+            (Whole(d.to_i64().unwrap_or(0)), r)
+        }
+        (Whole(w), Decimal(_)) => (Decimal(Dec::from_i64(*w)), r),
+        (Decimal(_), Whole(w)) => (l, Decimal(Dec::from_i64(*w))),
+        (Approx(_), Decimal(d)) if r_lit => (l, Approx(d.to_f64())),
+        (Decimal(d), Approx(_)) if l_lit => (Approx(d.to_f64()), r),
+        _ => (l, r),
+    }
+}
+
+/// Converts a value to the kind a formula input or changing value expects, when the
+/// type checker allowed the difference.
+fn coerce(v: Value, to: &TypeKind) -> Value {
+    match (v, to) {
+        (Value::Decimal(d), TypeKind::Whole) if d.to_i64().is_some() => {
+            Value::Whole(d.to_i64().unwrap_or(0))
+        }
+        (Value::Whole(w), TypeKind::Decimal) => Value::Decimal(Dec::from_i64(w)),
+        (Value::Decimal(d), TypeKind::Approximate) => Value::Approx(d.to_f64()),
+        (Value::Whole(w), TypeKind::Approximate) => Value::Approx(w as f64),
+        (v, _) => v,
+    }
+}
+
+/// The kind of an existing value, for keeping a changing value's kind.
+fn kind_of(v: &Value) -> Option<TypeKind> {
+    match v {
+        Value::Decimal(_) => Some(TypeKind::Decimal),
+        Value::Whole(_) => Some(TypeKind::Whole),
+        Value::Approx(_) => Some(TypeKind::Approximate),
+        _ => None,
+    }
+}
+
+fn rounding(mode: RoundMode) -> Rounding {
+    match mode {
+        RoundMode::HalfEven => Rounding::HalfEven,
+        RoundMode::HalfUp => Rounding::HalfUp,
+        RoundMode::Up => Rounding::Up,
+        RoundMode::Down => Rounding::Down,
+    }
+}
+
+impl<'p> Interp<'p, '_> {
+    // ----- names -----
+
+    fn get(&self, name: &str, span: Span) -> R<Value> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .cloned()
+            .ok_or_else(|| internal(span))
+    }
+
+    fn define(&mut self, name: &'p str, v: Value) {
+        self.scopes.last_mut().expect("a scope").insert(name, v);
+    }
+
+    fn set(&mut self, name: &str, v: Value, span: Span) -> R<()> {
+        let slot = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find_map(|s| s.get_mut(name))
+            .ok_or_else(|| internal(span))?;
+        *slot = match kind_of(slot) {
+            Some(kind) => coerce(v, &kind),
+            None => v,
+        };
+        Ok(())
+    }
+
+    // ----- statements -----
+
+    fn statements(&mut self, stmts: &'p [Stmt]) -> R<Flow> {
+        for stmt in stmts {
+            if let Flow::Answer(v) = self.stmt(stmt)? {
+                return Ok(Flow::Answer(v));
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn block(&mut self, block: &'p Block, name: Option<(&'p str, Value)>) -> R<Flow> {
+        let mut scope = HashMap::new();
+        if let Some((n, v)) = name {
+            scope.insert(n, v);
+        }
+        self.scopes.push(scope);
+        let flow = self.statements(&block.statements);
+        self.scopes.pop();
+        flow
+    }
+
+    fn stmt(&mut self, stmt: &'p Stmt) -> R<Flow> {
+        match &stmt.kind {
+            StmtKind::Binding { name, value } | StmtKind::Variable { name, value } => {
+                let v = self.expr(value)?;
+                self.define(&name.text, v);
+            }
+            StmtKind::ListBinding { name, items } => {
+                let mut values = items.iter().map(|e| self.expr(e)).collect::<R<Vec<_>>>()?;
+                // Mixed whole and decimal items all become decimals.
+                if values.iter().any(|v| matches!(v, Value::Decimal(_)))
+                    && values.iter().any(|v| matches!(v, Value::Whole(_)))
+                {
+                    values = values
+                        .into_iter()
+                        .map(|v| coerce(v, &TypeKind::Decimal))
+                        .collect();
+                }
+                self.define(&name.text, Value::List(Rc::new(values)));
+            }
+            StmtKind::Reassign { name, value } => {
+                let v = self.expr(value)?;
+                self.set(&name.text, v, name.span)?;
+            }
+            StmtKind::Add { amount, target } | StmtKind::Subtract { amount, target } => {
+                let op = if matches!(stmt.kind, StmtKind::Add { .. }) {
+                    BinaryOp::Add
+                } else {
+                    BinaryOp::Subtract
+                };
+                let current = self.get(&target.text, target.span)?;
+                let v = self.expr(amount)?;
+                let result = self.binary(op, current, v, false, is_literal(amount), stmt.span)?;
+                self.set(&target.text, result, target.span)?;
+            }
+            StmtKind::If {
+                branches,
+                otherwise,
+            } => {
+                for (condition, body) in branches {
+                    if self.yes_no(condition)? {
+                        return self.block(body, None);
+                    }
+                }
+                if let Some(body) = otherwise {
+                    return self.block(body, None);
+                }
+            }
+            StmtKind::Check {
+                subject,
+                arms,
+                otherwise,
+            } => {
+                let s = self.expr(subject)?;
+                let s_lit = is_literal(subject);
+                for arm in arms {
+                    for pattern in &arm.patterns {
+                        let low = self.expr(&pattern.low)?;
+                        let low_lit = is_literal(&pattern.low);
+                        let matched = match &pattern.high {
+                            None => {
+                                self.compare(&s, &low, s_lit, low_lit, pattern.low.span)?
+                                    == Ordering::Equal
+                            }
+                            Some(high_expr) => {
+                                let high = self.expr(high_expr)?;
+                                self.compare(&s, &low, s_lit, low_lit, pattern.low.span)?
+                                    != Ordering::Less
+                                    && self.compare(
+                                        &s,
+                                        &high,
+                                        s_lit,
+                                        is_literal(high_expr),
+                                        high_expr.span,
+                                    )? != Ordering::Greater
+                            }
+                        };
+                        if matched {
+                            return self.block(&arm.body, None);
+                        }
+                    }
+                }
+                if let Some(body) = otherwise {
+                    return self.block(body, None);
+                }
+            }
+            StmtKind::Repeat { count, body } => {
+                let n = self.count(count, "repeat")?;
+                if n < 0 {
+                    return Err(problem(
+                        format!("`repeat` needs a count of zero or more, but this is {n}."),
+                        count.span,
+                    ));
+                }
+                for _ in 0..n {
+                    if let Flow::Answer(v) = self.block(body, None)? {
+                        return Ok(Flow::Answer(v));
+                    }
+                }
+            }
+            StmtKind::ForRange {
+                var,
+                from,
+                to,
+                body,
+            } => {
+                let a = self.count(from, "for each … from")?;
+                let b = self.count(to, "for each … to")?;
+                for i in a..=b {
+                    if let Flow::Answer(v) = self.block(body, Some((&var.text, Value::Whole(i))))? {
+                        return Ok(Flow::Answer(v));
+                    }
+                }
+            }
+            StmtKind::ForIn { var, list, body } => {
+                let Value::List(items) = self.expr(list)? else {
+                    return Err(internal(list.span));
+                };
+                for item in items.iter() {
+                    if let Flow::Answer(v) = self.block(body, Some((&var.text, item.clone())))? {
+                        return Ok(Flow::Answer(v));
+                    }
+                }
+            }
+            StmtKind::Formula { .. } => {}
+            StmtKind::Answer(value) => return Ok(Flow::Answer(self.expr(value)?)),
+            StmtKind::Show(values) => {
+                let mut line = String::new();
+                for (i, e) in values.iter().enumerate() {
+                    if i > 0 {
+                        line.push(' ');
+                    }
+                    line.push_str(&self.expr(e)?.to_string());
+                }
+                writeln!(self.out, "{line}").map_err(|e| {
+                    problem(format!("Doll couldn't write its output: {e}."), stmt.span)
+                })?;
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn yes_no(&mut self, e: &'p Expr) -> R<bool> {
+        match self.expr(e)? {
+            Value::YesNo(b) => Ok(b),
+            _ => Err(internal(e.span)),
+        }
+    }
+
+    /// A whole number from a whole or decimal value; a fraction is a problem.
+    fn count(&mut self, e: &'p Expr, what: &str) -> R<i64> {
+        let v = self.expr(e)?;
+        self.whole_of(&v, e.span, what)
+    }
+
+    fn whole_of(&self, v: &Value, span: Span, what: &str) -> R<i64> {
+        match v {
+            Value::Whole(n) => Ok(*n),
+            Value::Decimal(d) => d.to_i64().ok_or_else(|| {
+                problem(
+                    format!(
+                        "`{what}` needs a whole number, but this is {}.",
+                        d.to_plain(0)
+                    ),
+                    span,
+                )
+                .with_help("round it first, such as `round x to 0 decimals`")
+            }),
+            _ => Err(internal(span)),
+        }
+    }
+
+    // ----- expressions -----
+
+    fn expr(&mut self, e: &'p Expr) -> R<Value> {
+        let span = e.span;
+        Ok(match &e.kind {
+            ExprKind::Number(n) => Value::Decimal(Dec::parse(n).ok_or_else(|| internal(span))?),
+            ExprKind::Money { amount, currency } => Value::Money(
+                Dec::parse(amount).ok_or_else(|| internal(span))?,
+                Rc::from(currency.as_str()),
+            ),
+            ExprKind::Percent(p) => {
+                Value::Percent(Dec::parse(p).ok_or_else(|| internal(span))?.div_100())
+            }
+            ExprKind::Text(t) => Value::Text(Rc::from(t.as_str())),
+            ExprKind::YesNo(b) => Value::YesNo(*b),
+            ExprKind::Name(n) => self.get(n, span)?,
+            ExprKind::Unary { op, operand } => {
+                let v = self.expr(operand)?;
+                match (op, v) {
+                    (UnaryOp::Not, Value::YesNo(b)) => Value::YesNo(!b),
+                    (UnaryOp::Negate, Value::Decimal(d)) => Value::Decimal(d.negate()),
+                    (UnaryOp::Negate, Value::Whole(n)) => {
+                        Value::Whole(n.checked_neg().ok_or_else(|| whole_overflow(span))?)
+                    }
+                    (UnaryOp::Negate, Value::Approx(x)) => Value::Approx(-x),
+                    (UnaryOp::Negate, Value::Money(d, c)) => Value::Money(d.negate(), c),
+                    (UnaryOp::Negate, Value::Percent(d)) => Value::Percent(d.negate()),
+                    _ => return Err(internal(span)),
+                }
+            }
+            ExprKind::Binary { op, left, right } => match op {
+                BinaryOp::And => Value::YesNo(self.yes_no(left)? && self.yes_no(right)?),
+                BinaryOp::Or => Value::YesNo(self.yes_no(left)? || self.yes_no(right)?),
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::Greater
+                | BinaryOp::LessEqual
+                | BinaryOp::GreaterEqual => {
+                    let l = self.expr(left)?;
+                    let r = self.expr(right)?;
+                    let ord = self.compare(&l, &r, is_literal(left), is_literal(right), span)?;
+                    Value::YesNo(match op {
+                        BinaryOp::Equal => ord == Ordering::Equal,
+                        BinaryOp::NotEqual => ord != Ordering::Equal,
+                        BinaryOp::Less => ord == Ordering::Less,
+                        BinaryOp::Greater => ord == Ordering::Greater,
+                        BinaryOp::LessEqual => ord != Ordering::Greater,
+                        _ => ord != Ordering::Less,
+                    })
+                }
+                _ => {
+                    let l = self.expr(left)?;
+                    let r = self.expr(right)?;
+                    self.binary(*op, l, r, is_literal(left), is_literal(right), span)?
+                }
+            },
+            ExprKind::As { value, ty } => {
+                let v = self.expr(value)?;
+                self.convert_as(v, &ty.kind, span)?
+            }
+            ExprKind::Call { callee, args } => {
+                let values = args.iter().map(|a| self.expr(a)).collect::<R<Vec<_>>>()?;
+                self.call(&callee.text, values, args, span)?
+            }
+            ExprKind::Round {
+                mode,
+                value,
+                places,
+            } => {
+                let mode = rounding(*mode);
+                match self.expr(value)? {
+                    Value::Decimal(d) => Value::Decimal(d.round(*places, mode)),
+                    Value::Money(d, c) => Value::Money(d.round(*places, mode), c),
+                    // Percentages round in percentage points: 3.456% to 2 decimals is 3.46%.
+                    Value::Percent(d) => {
+                        Value::Percent(d.times_100().round(*places, mode).div_100())
+                    }
+                    v @ Value::Whole(_) => v,
+                    _ => return Err(internal(span)),
+                }
+            }
+            ExprKind::Convert {
+                value,
+                currency,
+                rate,
+            } => {
+                let v = self.expr(value)?;
+                let r = self.expr(rate)?;
+                match (v, exact(&r)) {
+                    (Value::Money(a, _), Some(rate)) => Value::Money(
+                        a.checked_mul(rate).map_err(|e| arith_error(e, span))?,
+                        Rc::from(currency.as_str()),
+                    ),
+                    _ => return Err(internal(span)),
+                }
+            }
+            ExprKind::Split { value, parts } => {
+                let v = self.expr(value)?;
+                let n = self.count(parts, "split … into")?;
+                self.split(v, n, value.span, parts.span)?
+            }
+            ExprKind::Item { index, list } => {
+                let i = self.count(index, "item")?;
+                let Value::List(items) = self.expr(list)? else {
+                    return Err(internal(list.span));
+                };
+                let len = items.len();
+                if i < 1 || i as u64 > len as u64 {
+                    return Err(problem(
+                        format!(
+                            "There's no item {i}: the list has {len} item{}, numbered from 1.",
+                            if len == 1 { "" } else { "s" }
+                        ),
+                        index.span,
+                    ));
+                }
+                items[(i - 1) as usize].clone()
+            }
+            ExprKind::Aggregate { kind, list } => {
+                let Value::List(items) = self.expr(list)? else {
+                    return Err(internal(list.span));
+                };
+                self.aggregate(*kind, &items, span)?
+            }
+            ExprKind::ValueOf(inner) => match self.expr(inner)? {
+                Value::Money(d, _) => Value::Decimal(d),
+                _ => return Err(internal(span)),
+            },
+        })
+    }
+
+    fn call(&mut self, name: &str, args: Vec<Value>, exprs: &'p [Expr], span: Span) -> R<Value> {
+        if name == "quotient" || name == "remainder" {
+            let a = self.whole_of(&args[0], exprs[0].span, name)?;
+            let b = self.whole_of(&args[1], exprs[1].span, name)?;
+            if b == 0 {
+                return Err(problem("You can't divide by zero.", exprs[1].span));
+            }
+            let result = if name == "quotient" {
+                a.checked_div(b)
+            } else {
+                a.checked_rem(b)
+            };
+            return result.map(Value::Whole).ok_or_else(|| whole_overflow(span));
+        }
+        let (params, body) = *self.formulas.get(name).ok_or_else(|| internal(span))?;
+        let mut scope = HashMap::new();
+        for (param, v) in params.iter().zip(args) {
+            let v = match &param.ty {
+                Some(t) => coerce(v, &t.kind),
+                None => v,
+            };
+            scope.insert(param.name.text.as_str(), v);
+        }
+        let saved = std::mem::replace(&mut self.scopes, vec![scope]);
+        let flow = self.statements(&body.statements);
+        self.scopes = saved;
+        match flow? {
+            Flow::Answer(v) => Ok(v),
+            Flow::Next => Err(internal(span)),
+        }
+    }
+
+    fn convert_as(&self, v: Value, to: &TypeKind, span: Span) -> R<Value> {
+        Ok(match (v, to) {
+            (Value::Decimal(d), TypeKind::Whole) => Value::Whole(d.to_i64().ok_or_else(|| {
+                problem(
+                    format!(
+                        "{} can't become a whole number: it has a fraction, or is too large.",
+                        d.to_plain(0)
+                    ),
+                    span,
+                )
+                .with_help("round it first, such as `round x to 0 decimals as whole`")
+            })?),
+            (Value::Decimal(d), TypeKind::Approximate) => Value::Approx(d.to_f64()),
+            (Value::Whole(n), TypeKind::Decimal) => Value::Decimal(Dec::from_i64(n)),
+            (Value::Whole(n), TypeKind::Approximate) => Value::Approx(n as f64),
+            (Value::Approx(x), TypeKind::Decimal) => {
+                Value::Decimal(Dec::from_f64(x).ok_or_else(|| internal(span))?)
+            }
+            (Value::Approx(x), TypeKind::Whole) => {
+                if x.fract() != 0.0 || x.abs() >= 9.2e18 {
+                    return Err(problem(
+                        format!(
+                            "{x} can't become a whole number: it has a fraction, or is too large."
+                        ),
+                        span,
+                    ));
+                }
+                Value::Whole(x as i64)
+            }
+            (Value::Percent(d), TypeKind::Decimal) => Value::Decimal(d),
+            (v, _) => v,
+        })
+    }
+
+    fn split(&self, v: Value, n: i64, vspan: Span, nspan: Span) -> R<Value> {
+        let Value::Money(amount, currency) = v else {
+            return Err(internal(vspan));
+        };
+        if n < 1 {
+            return Err(problem(
+                format!("`split` needs at least 1 part, but this is {n}."),
+                nspan,
+            ));
+        }
+        let unit = Dec::from_i64(10i64.pow(minor_units(&currency)));
+        let smallest =
+            amount
+                .checked_mul(unit)
+                .ok()
+                .and_then(|d| d.to_i64())
+                .ok_or_else(|| {
+                    problem(
+                    format!(
+                        "`split` shares out whole {}, but {} {currency} has a smaller fraction.",
+                        if minor_units(&currency) == 0 { "units" } else { "cents" },
+                        amount.to_plain(0)
+                    ),
+                    vspan,
+                )
+                .with_help("round it first, such as `round x to 2 decimals`")
+                })?;
+        // Share out the smallest units; the first parts take any that are left over,
+        // so the parts always add up to the amount.
+        let base = smallest / n;
+        let left = smallest % n;
+        let step = if smallest < 0 { -1 } else { 1 };
+        let parts = (0..n)
+            .map(|i| {
+                let units = base + if i < left.abs() { step } else { 0 };
+                let part = Dec::from_i64(units).checked_div(unit).unwrap_or(Dec::ZERO);
+                Value::Money(part, currency.clone())
+            })
+            .collect();
+        Ok(Value::List(Rc::new(parts)))
+    }
+
+    fn aggregate(&mut self, kind: Aggregate, items: &[Value], span: Span) -> R<Value> {
+        if kind == Aggregate::Count {
+            return Ok(Value::Whole(items.len() as i64));
+        }
+        let Some(first) = items.first().cloned() else {
+            return Err(problem(
+                format!(
+                    "`{} of` needs at least one item, but the list is empty.",
+                    kind.word()
+                ),
+                span,
+            ));
+        };
+        let mut acc = first;
+        for item in &items[1..] {
+            acc = match kind {
+                Aggregate::Total | Aggregate::Average => {
+                    self.binary(BinaryOp::Add, acc, item.clone(), false, false, span)?
+                }
+                Aggregate::Largest => {
+                    if self.compare(item, &acc, false, false, span)? == Ordering::Greater {
+                        item.clone()
+                    } else {
+                        acc
+                    }
+                }
+                _ => {
+                    if self.compare(item, &acc, false, false, span)? == Ordering::Less {
+                        item.clone()
+                    } else {
+                        acc
+                    }
+                }
+            };
+        }
+        if kind == Aggregate::Average {
+            let n = Value::Decimal(Dec::from_i64(items.len() as i64));
+            acc = self.binary(BinaryOp::Divide, acc, n, false, true, span)?;
+        }
+        Ok(acc)
+    }
+
+    // ----- calculations -----
+
+    fn binary(
+        &mut self,
+        op: BinaryOp,
+        l: Value,
+        r: Value,
+        l_lit: bool,
+        r_lit: bool,
+        span: Span,
+    ) -> R<Value> {
+        use Value::*;
+        let err = |e| arith_error(e, span);
+        let (l, r) = adapt(l, r, l_lit, r_lit);
+        Ok(match (l, r) {
+            (Decimal(a), Decimal(b)) => Decimal(self.decimal_op(op, a, b, span)?),
+            (Whole(a), Whole(b)) => match op {
+                BinaryOp::Add => Whole(a.checked_add(b).ok_or_else(|| whole_overflow(span))?),
+                BinaryOp::Subtract => Whole(a.checked_sub(b).ok_or_else(|| whole_overflow(span))?),
+                BinaryOp::Multiply => Whole(a.checked_mul(b).ok_or_else(|| whole_overflow(span))?),
+                _ => Decimal(self.decimal_op(op, Dec::from_i64(a), Dec::from_i64(b), span)?),
+            },
+            (Approx(a), Approx(b)) => Approx(finite(
+                match op {
+                    BinaryOp::Add => a + b,
+                    BinaryOp::Subtract => a - b,
+                    BinaryOp::Multiply => a * b,
+                    BinaryOp::Divide => a / b,
+                    _ => a.powf(b),
+                },
+                span,
+            )?),
+            (Money(a, c), Money(b, _)) => match op {
+                BinaryOp::Add => Money(a.checked_add(b).map_err(err)?, c),
+                BinaryOp::Subtract => Money(a.checked_sub(b).map_err(err)?, c),
+                BinaryOp::Divide => Decimal(a.checked_div(b).map_err(err)?),
+                _ => return Err(internal(span)),
+            },
+            (Money(a, c), x) => {
+                let f = exact(&x).ok_or_else(|| internal(span))?;
+                match op {
+                    BinaryOp::Multiply => Money(a.checked_mul(f).map_err(err)?, c),
+                    BinaryOp::Divide => Money(a.checked_div(f).map_err(err)?, c),
+                    _ => return Err(internal(span)),
+                }
+            }
+            (x, Money(b, c)) if op == BinaryOp::Multiply => {
+                let f = exact(&x).ok_or_else(|| internal(span))?;
+                Money(f.checked_mul(b).map_err(err)?, c)
+            }
+            (Percent(a), Percent(b)) => match op {
+                BinaryOp::Add => Percent(a.checked_add(b).map_err(err)?),
+                BinaryOp::Subtract => Percent(a.checked_sub(b).map_err(err)?),
+                BinaryOp::Multiply => Percent(a.checked_mul(b).map_err(err)?),
+                BinaryOp::Divide => Decimal(a.checked_div(b).map_err(err)?),
+                _ => return Err(internal(span)),
+            },
+            (Percent(a), x) => {
+                let b = exact(&x).ok_or_else(|| internal(span))?;
+                match op {
+                    BinaryOp::Add => Decimal(a.checked_add(b).map_err(err)?),
+                    BinaryOp::Subtract => Decimal(a.checked_sub(b).map_err(err)?),
+                    BinaryOp::Multiply => Decimal(a.checked_mul(b).map_err(err)?),
+                    BinaryOp::Divide => Percent(a.checked_div(b).map_err(err)?),
+                    _ => return Err(internal(span)),
+                }
+            }
+            (x, Percent(b)) => {
+                let a = exact(&x).ok_or_else(|| internal(span))?;
+                match op {
+                    BinaryOp::Add => Decimal(a.checked_add(b).map_err(err)?),
+                    BinaryOp::Subtract => Decimal(a.checked_sub(b).map_err(err)?),
+                    BinaryOp::Multiply => Decimal(a.checked_mul(b).map_err(err)?),
+                    BinaryOp::Divide => Decimal(a.checked_div(b).map_err(err)?),
+                    _ => return Err(internal(span)),
+                }
+            }
+            _ => return Err(internal(span)),
+        })
+    }
+
+    fn decimal_op(&self, op: BinaryOp, a: Dec, b: Dec, span: Span) -> R<Dec> {
+        let err = |e| arith_error(e, span);
+        match op {
+            BinaryOp::Add => a.checked_add(b).map_err(err),
+            BinaryOp::Subtract => a.checked_sub(b).map_err(err),
+            BinaryOp::Multiply => a.checked_mul(b).map_err(err),
+            BinaryOp::Divide => a.checked_div(b).map_err(err),
+            _ => {
+                let n = b.to_i64().ok_or_else(|| {
+                    problem(
+                        "An exact power must be a whole number in Doll 0.1.",
+                        span,
+                    )
+                    .with_help("for a power with a fraction, use approximate numbers: `(x as approximate) ^ 0.5`")
+                })?;
+                if a.is_zero() && n < 0 {
+                    return Err(arith_error(ArithError::DivideByZero, span));
+                }
+                a.pow(n).map_err(err)
+            }
+        }
+    }
+
+    fn compare(&self, l: &Value, r: &Value, l_lit: bool, r_lit: bool, span: Span) -> R<Ordering> {
+        use Value::*;
+        let (l, r) = adapt(l.clone(), r.clone(), l_lit, r_lit);
+        Ok(match (&l, &r) {
+            (Decimal(a), Decimal(b)) | (Money(a, _), Money(b, _)) | (Percent(a), Percent(b)) => {
+                a.compare(*b)
+            }
+            (Whole(a), Whole(b)) => a.cmp(b),
+            (Approx(a), Approx(b)) => a.partial_cmp(b).ok_or_else(|| internal(span))?,
+            (Text(a), Text(b)) => a.cmp(b),
+            (YesNo(a), YesNo(b)) => a.cmp(b),
+            _ => return Err(internal(span)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

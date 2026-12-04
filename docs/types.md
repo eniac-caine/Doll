@@ -1,4 +1,4 @@
-# Doll 0.1 type rules
+# Doll 0.1 type and run-time rules
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check` runs
 them once a program parses. The design behind them is in [DESIGN.md](DESIGN.md) §4–10.
@@ -116,3 +116,53 @@ Everything else is a problem, including:
 Patterns must be comparable with the value being checked; ranges (`a to b`) need numbers,
 money or percentages. A `check` needs `otherwise` unless its cases cover every value,
 which in 0.1 is only `when yes` and `when no` on a yes/no value.
+
+## 10. Running (`doll run`)
+
+The interpreter (`crates/doll-run`) runs programs that passed the checks above.
+
+**Arithmetic**
+
+- `decimal` and money use exact decimal arithmetic with 34 significant digits, like IEEE 754
+  decimal128. `0.1 + 0.2` is exactly `0.3`. Results longer than 34 digits, such as `1 / 3`,
+  are rounded at the 34th digit with banker's rounding.
+- `whole` uses 64-bit integers; going past ±9223372036854775807 stops the program.
+- `approximate` uses 64-bit binary floating point; a result that is not a number or is
+  infinite stops the program.
+- An exact power needs a whole-number exponent: `x ^ 0.5` needs `approximate` numbers.
+
+**Rounding**
+
+| `round` mode | Halves (2.345 → 2 places) | Other remainders |
+|---|---|---|
+| `round` | to the even digit: 2.34 | to the nearest |
+| `round half up` | away from zero: 2.35 | to the nearest |
+| `round up` | away from zero: 2.35 | away from zero |
+| `round down` | toward zero: 2.34 | toward zero |
+
+Percentages round in percentage points: `round 3.456% to 2 decimals` is `3.46%`.
+
+**`split`** shares out the currency's smallest unit (cents, or whole yen). The first parts
+take any units left over, so the parts always add up to the amount:
+`split 100 USD into 3` is `33.34 USD, 33.33 USD, 33.33 USD`. An amount with a smaller
+fraction must be rounded first.
+
+**`quotient` and `remainder`** divide toward zero: `quotient(-7, 2)` is `-3`.
+
+**How `show` writes values**
+
+| Kind | Written as |
+|---|---|
+| `decimal` | No trailing zeros: `3.5`, `0.3`, `1280` |
+| `whole` | `42` |
+| `approximate` | The shortest digits that read back as the same value: `0.1` |
+| money | At least the currency's decimal places: `1280.00 EUR`, `1000 JPY`, `1.500 KWD` |
+| `percent` | `8%`, `0.5%` |
+| `yes_no` | `yes`, `no` |
+| list | Items separated by commas |
+
+Values in one `show` are separated by a space, and each `show` ends the line.
+
+**Problems that stop a program**: dividing by zero, a list position outside the list, a
+fraction where a whole number is needed (`2.5 as whole`, `repeat 2.5 times`), a result too
+large to hold, and `split` of an amount with a fraction smaller than its currency's unit.

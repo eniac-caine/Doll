@@ -1,0 +1,182 @@
+use super::run;
+
+/// Runs a program that must parse and type-check, returning what it shows or the
+/// message of the problem that stopped it.
+fn output(src: &str) -> Result<String, String> {
+    let parsed = doll_syntax::parse(src);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse: {:?}",
+        parsed.diagnostics
+    );
+    let problems = doll_types::check(&parsed.program, src);
+    assert!(problems.is_empty(), "check: {problems:?}");
+    let mut out = Vec::new();
+    match run(&parsed.program, &mut out) {
+        Ok(()) => Ok(String::from_utf8(out).expect("utf-8")),
+        Err(d) => Err(d.message),
+    }
+}
+
+fn shows(src: &str, expected: &str) {
+    assert_eq!(output(src).as_deref(), Ok(expected), "program: {src}");
+}
+
+fn stops(src: &str, needle: &str) {
+    match output(src) {
+        Ok(out) => panic!("expected a problem, but it showed {out:?}"),
+        Err(message) => assert!(message.contains(needle), "{message:?} lacks {needle:?}"),
+    }
+}
+
+#[test]
+fn exact_decimals() {
+    shows("show 0.1 + 0.2;", "0.3\n");
+    shows("show 7 / 2;", "3.5\n");
+    shows("show 1 / 3;", "0.3333333333333333333333333333333333\n");
+    shows("show 1.10 * 3;", "3.3\n");
+}
+
+#[test]
+fn money() {
+    shows("show 10 USD + 5 USD;", "15.00 USD\n");
+    shows("show 100 USD * 8%;", "8.00 USD\n");
+    shows("show 100 USD / 4;", "25.00 USD\n");
+    shows("show 50 USD / 200 USD;", "0.25\n");
+    shows("show 1000 JPY, 1.5 KWD;", "1000 JPY 1.500 KWD\n");
+    shows("show convert 100 USD to EUR at 0.92;", "92.00 EUR\n");
+    shows("show value of 19.99 USD;", "19.99\n");
+}
+
+#[test]
+fn percentages() {
+    shows("show 8%, 1 + 8%, 8% * 50, 6% / 12;", "8% 1.08 4 0.5%\n");
+    shows("show round 3.456% to 2 decimals;", "3.46%\n");
+    shows("show 8% as decimal;", "0.08\n");
+}
+
+#[test]
+fn rounding() {
+    shows(
+        "x is 2.345; show round x to 2 decimals, round half up x to 2 decimals, round up x to 2 decimals, round down x to 2 decimals;",
+        "2.34 2.35 2.35 2.34\n",
+    );
+    shows(
+        "show round 2.5 to 0 decimals, round 3.5 to 0 decimals;",
+        "2 4\n",
+    );
+}
+
+#[test]
+fn whole_numbers() {
+    shows("n is 7 as whole; show n + 1, n * n, n / 2;", "8 49 3.5\n");
+    shows("show quotient(7, 2), remainder(7, 2);", "3 1\n");
+    stops(
+        "n is 10_000_000_000_000_000_000 as whole;",
+        "can't become a whole number",
+    );
+    stops(
+        "n is 9_000_000_000_000_000_00 as whole; show n * n;",
+        "too large for a whole number",
+    );
+    stops("show 2.5 as whole;", "can't become a whole number");
+}
+
+#[test]
+fn approximate_numbers() {
+    shows(
+        "v is 0.2 as approximate; show v * v;",
+        "0.04000000000000001\n",
+    );
+    shows("v is 0.1 as approximate; show v as decimal;", "0.1\n");
+    stops(
+        "v is 0 as approximate; show v / v;",
+        "no valid approximate result",
+    );
+}
+
+#[test]
+fn split_never_loses_a_cent() {
+    shows(
+        "show split 100 USD into 3;",
+        "33.34 USD, 33.33 USD, 33.33 USD\n",
+    );
+    shows("show total of split 100 USD into 7;", "100.00 USD\n");
+    shows("show split 10 JPY into 3;", "4 JPY, 3 JPY, 3 JPY\n");
+    stops("show split 100.005 USD into 3;", "has a smaller fraction");
+}
+
+#[test]
+fn lists() {
+    let p = "p are 120 EUR, 95 EUR, 143 EUR;";
+    shows(
+        &format!("{p} show total of p, average of p, largest of p, smallest of p, count of p;"),
+        "358.00 EUR 119.3333333333333333333333333333333 EUR 143.00 EUR 95.00 EUR 3\n",
+    );
+    shows(&format!("{p} show item 2 of p;"), "95.00 EUR\n");
+    stops(
+        &format!("{p} show item 4 of p;"),
+        "There's no item 4: the list has 3 items",
+    );
+    shows("n are 1 as whole, 2 as whole; show average of n;", "1.5\n");
+}
+
+#[test]
+fn values_that_change() {
+    shows(
+        "b starts at 1000 EUR; add 250 EUR to b; subtract 20 EUR to b; show b;"
+            .replace("subtract 20 EUR to b", "subtract 20 EUR from b")
+            .as_str(),
+        "1230.00 EUR\n",
+    );
+    shows(
+        "c starts at 0 as whole; repeat 3 times { c becomes c + 1; } show c;",
+        "3\n",
+    );
+}
+
+#[test]
+fn decisions_and_loops() {
+    shows(
+        "s is 700; if s >= 750 { show \"Excellent\"; } otherwise if s >= 650 { show \"Good\"; } otherwise { show \"Review\"; }",
+        "Good\n",
+    );
+    shows(
+        "s is 720; check s { when 750 to 900 { show 1; } when 650 to 749 { show 2; } otherwise { show 3; } }",
+        "2\n",
+    );
+    shows(
+        "for each m from 1 to 3 { show \"Month\", m; }",
+        "Month 1\nMonth 2\nMonth 3\n",
+    );
+    shows("repeat 0 times { show 1; }", "");
+    stops("repeat 2.5 times { show 1; }", "needs a whole number");
+}
+
+#[test]
+fn formulas() {
+    shows(
+        "formula simple_interest(amount as money, rate as percent, years as decimal) {
+            answer amount * rate * years;
+        }
+        show simple_interest(10_000 USD, 6%, 3);",
+        "1800.00 USD\n",
+    );
+    shows(
+        "formula sign(x) { if x < 0 { answer -1; } otherwise { answer 1; } }
+        show sign(-5), sign(5);",
+        "-1 1\n",
+    );
+    shows(
+        "formula ticks(bid as whole, ask as whole) { answer ask - bid; }
+        show ticks(18_240, 18_245);",
+        "5\n",
+    );
+}
+
+#[test]
+fn runtime_problems() {
+    stops("x is 0; show 5 / x;", "You can't divide by zero.");
+    stops("show 10 ^ 7000;", "too large to hold exactly");
+    stops("show 2 ^ 0.5;", "An exact power must be a whole number");
+}

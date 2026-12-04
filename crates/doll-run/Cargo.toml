@@ -1,0 +1,17 @@
+[package]
+name = "doll-run"
+description = "Interpreter and exact decimal arithmetic for the Doll programming language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doll-syntax = { path = "../doll-syntax" }
+
+[dev-dependencies]
+doll-types = { path = "../doll-types" }
+
+[lints]
+workspace = true

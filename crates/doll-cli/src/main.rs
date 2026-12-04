@@ -1,13 +1,15 @@
 //! The `doll` command.
 
+use doll_syntax::ast::Program;
 use doll_syntax::{Diagnostic, SourceFile, TokenKind, lex, parse};
+use std::io::Write;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 Usage: doll <command> <file.doll>
 
 Commands:
-  run      Run a program (coming in 0.1)
+  run      Run a program
   check    Look for problems without running
   tokens   Show how Doll splits a file into tokens
   help     Show this message
@@ -33,9 +35,13 @@ fn main() -> ExitCode {
             Some(path) => check(path),
             None => usage_error("`doll check` needs a file, such as `doll check shop.doll`."),
         },
-        Some(cmd @ ("run" | "build" | "test")) => {
+        Some("run") => match args.get(1) {
+            Some(path) => run(path),
+            None => usage_error("`doll run` needs a file, such as `doll run shop.doll`."),
+        },
+        Some(cmd @ ("build" | "test")) => {
             eprintln!(
-                "`doll {cmd}` isn't available yet. The parser and type checker are ready; running programs is next."
+                "`doll {cmd}` isn't available yet: it arrives in a later version. Use `doll run` for now."
             );
             ExitCode::FAILURE
         }
@@ -78,24 +84,50 @@ fn tokens(path: &str) -> ExitCode {
     report(&file, &lexed.diagnostics)
 }
 
-fn check(path: &str) -> ExitCode {
-    let file = match read_source(path) {
-        Ok(f) => f,
-        Err(code) => return code,
-    };
+/// Parses and type-checks a file. Kinds are checked only once the grammar is right:
+/// a half-parsed program would give confusing follow-on problems.
+fn check_source(file: &SourceFile) -> (Program, Vec<Diagnostic>) {
     let parsed = parse(&file.text);
-    // Kinds are checked only once the grammar is right: a half-parsed program
-    // would give confusing follow-on problems.
     let problems = if parsed.diagnostics.is_empty() {
         doll_types::check(&parsed.program, &file.text)
     } else {
         parsed.diagnostics
     };
+    (parsed.program, problems)
+}
+
+fn check(path: &str) -> ExitCode {
+    let file = match read_source(path) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
+    let (_, problems) = check_source(&file);
     let code = report(&file, &problems);
     if problems.is_empty() {
         println!("No problems found in {path}.");
     }
     code
+}
+
+fn run(path: &str) -> ExitCode {
+    let file = match read_source(path) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
+    let (program, problems) = check_source(&file);
+    if !problems.is_empty() {
+        return report(&file, &problems);
+    }
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    match doll_run::run(&program, &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            let _ = out.flush();
+            eprintln!("{}", problem.render(&file));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Prints problems in plain English. Returns success only if there were none.
