@@ -1,0 +1,301 @@
+# Doll grammar: version 0.1
+
+This document defines exactly which programs version 0.1 accepts. It is the reference for
+the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
+
+Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
+optional, `{ x }` means zero or more, `( a | b )` means one of the choices.
+
+---
+
+## 1. Source text
+
+- Source files are UTF-8 and end in `.doll`.
+- Spaces, tabs, carriage returns and line breaks separate tokens and have no other meaning.
+- `//` starts a comment that runs to the end of the line. There are no block comments.
+- A byte order mark at the start of the file is ignored.
+
+## 2. Tokens
+
+### 2.1 Names
+
+```
+NAME = letter { letter | digit | "_" } ;
+letter = "a"…"z" | "A"…"Z" ;
+digit  = "0"…"9" ;
+```
+
+- Names are case-sensitive: `total` and `Total` are different names.
+- A name can't start with `_` or a digit.
+- A word of **exactly three capital letters** is a currency code (§2.4), not a name.
+- A keyword (§2.2) can't be used as a name.
+
+### 2.2 Keywords
+
+Reserved words can never be names. The list includes words that later versions use,
+so that programs written for 0.1 keep working:
+
+```
+add      and      answer   are      as       becomes  check    choice
+convert  each     else     expect   fail     for      formula  if
+is       missing  no       not      of       or       otherwise realtime
+record   repeat   round    shared   show     split    starts   stop
+subtract test     use      when     yes
+```
+
+**Contextual words** have a special meaning only in certain positions, and can still be
+used as names everywhere else. For example, `total is 5;` is valid, and so is `total of sales`.
+
+```
+approximate at average count decimal decimals down from half in into item
+largest list money percent smallest text times to total up value whole with yes_no
+```
+
+### 2.3 Numbers
+
+```
+NUMBER = digits [ "." digits ] ;
+digits = digit { [ "_" ] digit } ;
+```
+
+- `_` may only appear between two digits: `1_000_000` is valid, but `1__0`, `_1` and `1_` are not.
+- A decimal point must have digits on both sides: `0.5` is valid, but `.5` and `5.` are not.
+- Scientific notation (`1e-9`) isn't part of 0.1.
+- A number may not be followed directly by a letter: `12abc` is an error, and so is
+  `100USD` (write `100 USD`).
+- There are no negative literals: `-5` is the `-` operator applied to `5`.
+
+### 2.4 Percentages and currency codes
+
+```
+PERCENT  = NUMBER "%" ;        (no space before "%")
+CURRENCY = "A"…"Z" "A"…"Z" "A"…"Z" ;   (exactly three capital letters)
+```
+
+- `8%` and `0.25%` are percentages. `%` anywhere else is an error.
+- A money literal is a `NUMBER` followed by a `CURRENCY`: `19.99 USD`. The parser joins
+  them; at least one space or tab separates them.
+- The type checker validates currency codes against ISO 4217.
+
+### 2.5 Dates
+
+```
+DATE = digit digit digit digit "-" digit digit "-" digit digit ;   (no spaces)
+```
+
+`2026-12-03` is one date token. Dates become usable in version 0.3; until then, the parser
+reports that they aren't available yet. To subtract numbers, put spaces around `-`.
+
+### 2.6 Text
+
+```
+TEXT = '"' { character | escape } '"' ;
+escape = "\\" ( '"' | "\\" | "n" | "t" ) ;
+```
+
+- Text can't span lines. A line break before the closing `"` is an error.
+- Any other `\` sequence is an error.
+
+### 2.7 Symbols
+
+```
++  -  *  /  ^  (  )  {  }  ,  ;  .  >  <  >=  <=  ==  !=
+```
+
+The lexer gives a helpful error for symbols Doll doesn't use:
+
+| Written | Message |
+|---|---|
+| `=` | Use `is` to name a value, `becomes` to change it, or `==` to compare. |
+| `!` alone | Use `not`, or `!=` for "not equal". |
+| `%` not after a number | Write the percentage directly after a number, such as `8%`. |
+| `&&`, `\|\|` | Use `and` / `or`. |
+| Anything else | Doll doesn't use this character. |
+
+---
+
+## 3. Programs and statements
+
+```
+program   = { statement } EOF ;
+block     = "{" { statement } "}" ;
+
+statement = binding
+          | list_binding
+          | variable
+          | reassign
+          | add
+          | subtract
+          | if
+          | check
+          | repeat
+          | for_each
+          | formula
+          | answer
+          | show ;
+
+binding      = NAME "is" expr ";" ;
+list_binding = NAME "are" expr { "," expr } ";" ;
+variable     = NAME "starts" "at" expr ";" ;
+reassign     = NAME "becomes" expr ";" ;
+add          = "add" expr "to" NAME ";" ;
+subtract     = "subtract" expr "from" NAME ";" ;
+
+if       = "if" expr block { "otherwise" "if" expr block } [ "otherwise" block ] ;
+
+check    = "check" expr "{" { when } [ "otherwise" block ] "}" ;
+when     = "when" pattern { "," pattern } block ;
+pattern  = expr [ "to" expr ] ;
+
+repeat   = "repeat" expr "times" block ;
+for_each = "for" "each" NAME ( "from" expr "to" expr | "in" expr ) block ;
+
+formula  = "formula" NAME "(" [ param { "," param } ] ")" block ;
+param    = NAME [ "as" type ] ;
+answer   = "answer" expr ";" ;
+
+show     = "show" expr { "," expr } ";" ;
+```
+
+**Rules checked by the parser**
+
+- `formula` may only appear at the top level of a file, not inside a block.
+- `answer` may only appear inside a formula.
+- In `check`, the `otherwise` arm must come last.
+- A `list_binding` with a single expression is valid when that expression produces a
+  list, as in `shares are split 100 USD into 3;`.
+
+## 4. Types
+
+```
+type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" | "yes_no"
+     | "list" "of" type ;
+```
+
+## 5. Expressions
+
+### 5.1 Precedence
+
+From lowest to highest:
+
+| Level | Operators | Associativity |
+|---|---|---|
+| 1 | `or` | left |
+| 2 | `and` | left |
+| 3 | `not` (prefix) | — |
+| 4 | `==` `!=` `<` `>` `<=` `>=` | **none**: `a < b < c` is an error |
+| 5 | `+` `-` | left |
+| 6 | `*` `/` | left |
+| 7 | `-` (prefix) | — |
+| 8 | `^` | **right**: `2 ^ 3 ^ 2` is `2 ^ 9` |
+| 9 | postfix `as type`, call `( … )` | left |
+| 10 | primary | — |
+
+Two consequences to note:
+- `-2 ^ 2` is `-(2 ^ 2)`, which gives `-4`, as in mathematics.
+- `3 as whole + 4 as whole` is `(3 as whole) + (4 as whole)`.
+
+### 5.2 Grammar
+
+```
+expr       = or_expr ;
+or_expr    = and_expr { "or" and_expr } ;
+and_expr   = not_expr { "and" not_expr } ;
+not_expr   = "not" not_expr | comparison ;
+comparison = sum [ ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) sum ] ;
+sum        = product { ( "+" | "-" ) product } ;
+product    = unary { ( "*" | "/" ) unary } ;
+unary      = "-" unary | power ;
+power      = postfix [ "^" unary ] ;
+postfix    = primary { "as" type | "(" [ expr { "," expr } ] ")" } ;
+
+primary    = NUMBER [ CURRENCY ]
+           | PERCENT
+           | TEXT
+           | "yes" | "no"
+           | NAME
+           | "(" expr ")"
+           | phrase ;
+```
+
+A call is a `NAME` followed directly by `( … )`.
+
+### 5.3 Phrase operators
+
+Some operations are written as English phrases. An operand that ends at a keyword (such as
+`to`, `into` or `of`) can be a full calculation. A **final** operand is a single value
+(a `primary`), and anything after the phrase applies to the whole phrase. This lets each
+phrase read naturally:
+
+```
+phrase = "round" [ mode ] sum "to" NUMBER "decimals"
+       | "convert" sum "to" CURRENCY "at" primary
+       | "split" sum "into" primary
+       | "item" sum "of" primary
+       | aggregate "of" primary
+       | "value" "of" primary ;
+
+mode      = "half" "up" | "up" | "down" ;
+aggregate = "total" | "average" | "largest" | "smallest" | "count" ;
+```
+
+| You write | It means |
+|---|---|
+| `round price * qty * (1 + tax) to 2 decimals` | rounds the whole product |
+| `round a to 2 decimals + 1` | `(round a to 2 decimals) + 1` |
+| `total of sales + 5` | `(total of sales) + 5` |
+| `value of price as approximate` | `(value of price) as approximate` |
+| `convert 100 USD to EUR at rate * 1.01` | `(convert 100 USD to EUR at rate) * 1.01`; write `at (rate * 1.01)` if that's meant |
+
+`largest of` and `smallest of` can give `missing`, which version 0.2 introduces. In 0.1,
+using one on an empty list stops the program.
+
+### 5.4 Reserved for later versions
+
+These forms are reserved and the parser reports "not available until version X":
+
+| Form | Version |
+|---|---|
+| `with N decimals`, `record`, `choice`, `.field`, `missing`, `fail`, `or else`, `or stop` | 0.2 |
+| dates, `use`, `shared`, `test`, `expect` | 0.3 |
+| `derivative of`, `integral of`, `solve`, `matrix` | 0.4 |
+| `realtime` | 0.6 |
+
+---
+
+## 6. Example
+
+```doll
+// shop.doll
+price is 19.99 USD;
+quantity is 3;
+tax is 8%;
+
+total is round price * quantity * (1 + tax) to 2 decimals;
+
+if total > 50 USD {
+    show "Free shipping";
+}
+
+show "Total:", total;
+```
+
+Tokens on the `total` line:
+
+```
+NAME(total) is round NAME(price) * NAME(quantity) * ( NUMBER(1) + NAME(tax) ) to NUMBER(2) decimals ;
+```
+
+`round`, `is` and the symbols are keywords and symbols. `to` and `decimals` arrive as
+`NAME` tokens; the parser recognises them because they appear inside a `round` phrase.
+
+---
+
+## 7. Open questions
+
+| # | Question | Provisional answer |
+|---|---|---|
+| 1 | Type name for yes/no values | `yes_no` |
+| 2 | How to write a list type | `list of money` |
+| 3 | Non-English letters in names | ASCII only in 0.1, to avoid look-alike characters (for example Latin `a` and Cyrillic `а`); reconsider later |
+| 4 | Scientific notation for `approximate` | Not in 0.1 |

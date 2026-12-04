@@ -1,0 +1,350 @@
+//! The syntax tree produced by the parser. See `docs/grammar.md` §3–5.
+
+use crate::span::Span;
+use std::fmt::Write;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub statements: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub statements: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StmtKind {
+    /// `name is value;`
+    Binding { name: Name, value: Expr },
+    /// `name are a, b, c;`
+    ListBinding { name: Name, items: Vec<Expr> },
+    /// `name starts at value;`
+    Variable { name: Name, value: Expr },
+    /// `name becomes value;`
+    Reassign { name: Name, value: Expr },
+    /// `add amount to name;`
+    Add { amount: Expr, target: Name },
+    /// `subtract amount from name;`
+    Subtract { amount: Expr, target: Name },
+    /// `if c { } otherwise if c { } otherwise { }`
+    If {
+        branches: Vec<(Expr, Block)>,
+        otherwise: Option<Block>,
+    },
+    /// `check subject { when … { } otherwise { } }`
+    Check {
+        subject: Expr,
+        arms: Vec<WhenArm>,
+        otherwise: Option<Block>,
+    },
+    /// `repeat count times { }`
+    Repeat { count: Expr, body: Block },
+    /// `for each var from a to b { }`
+    ForRange {
+        var: Name,
+        from: Expr,
+        to: Expr,
+        body: Block,
+    },
+    /// `for each var in list { }`
+    ForIn { var: Name, list: Expr, body: Block },
+    /// `formula name(params) { }`
+    Formula {
+        name: Name,
+        params: Vec<Param>,
+        body: Block,
+    },
+    /// `answer value;`
+    Answer(Expr),
+    /// `show a, b;`
+    Show(Vec<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhenArm {
+    pub patterns: Vec<Pattern>,
+    pub body: Block,
+}
+
+/// A single value, or a range `low to high`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    pub low: Expr,
+    pub high: Option<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: Name,
+    pub ty: Option<Type>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Type {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeKind {
+    Decimal,
+    Whole,
+    Approximate,
+    Money,
+    Percent,
+    Text,
+    YesNo,
+    List(Box<Type>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExprKind {
+    /// Digits without underscores, such as `1000.50`.
+    Number(String),
+    /// `19.99 USD`
+    Money {
+        amount: String,
+        currency: String,
+    },
+    /// `8%`: the number before `%`.
+    Percent(String),
+    Text(String),
+    YesNo(bool),
+    Name(String),
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// `value as type`
+    As {
+        value: Box<Expr>,
+        ty: Type,
+    },
+    /// `name(args)`
+    Call {
+        callee: Name,
+        args: Vec<Expr>,
+    },
+    /// `round [mode] value to places decimals`
+    Round {
+        mode: RoundMode,
+        value: Box<Expr>,
+        places: u32,
+    },
+    /// `convert value to CUR at rate`
+    Convert {
+        value: Box<Expr>,
+        currency: String,
+        rate: Box<Expr>,
+    },
+    /// `split value into parts`
+    Split {
+        value: Box<Expr>,
+        parts: Box<Expr>,
+    },
+    /// `item index of list`
+    Item {
+        index: Box<Expr>,
+        list: Box<Expr>,
+    },
+    /// `total of list`, `average of list`, …
+    Aggregate {
+        kind: Aggregate,
+        list: Box<Expr>,
+    },
+    /// `value of money`
+    ValueOf(Box<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Negate,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Or,
+    And,
+    Equal,
+    NotEqual,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Power,
+}
+
+impl BinaryOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinaryOp::Or => "or",
+            BinaryOp::And => "and",
+            BinaryOp::Equal => "==",
+            BinaryOp::NotEqual => "!=",
+            BinaryOp::Less => "<",
+            BinaryOp::Greater => ">",
+            BinaryOp::LessEqual => "<=",
+            BinaryOp::GreaterEqual => ">=",
+            BinaryOp::Add => "+",
+            BinaryOp::Subtract => "-",
+            BinaryOp::Multiply => "*",
+            BinaryOp::Divide => "/",
+            BinaryOp::Power => "^",
+        }
+    }
+}
+
+/// How `round` treats a value exactly halfway between two results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundMode {
+    /// Banker's rounding: halves go to the even digit. The default.
+    HalfEven,
+    HalfUp,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aggregate {
+    Total,
+    Average,
+    Largest,
+    Smallest,
+    Count,
+}
+
+impl Aggregate {
+    pub fn from_word(word: &str) -> Option<Aggregate> {
+        Some(match word {
+            "total" => Aggregate::Total,
+            "average" => Aggregate::Average,
+            "largest" => Aggregate::Largest,
+            "smallest" => Aggregate::Smallest,
+            "count" => Aggregate::Count,
+            _ => return None,
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Aggregate::Total => "total",
+            Aggregate::Average => "average",
+            Aggregate::Largest => "largest",
+            Aggregate::Smallest => "smallest",
+            Aggregate::Count => "count",
+        }
+    }
+}
+
+// ----- compact text form, used by tests and `doll parse` -----
+
+impl Type {
+    pub fn to_text(&self) -> String {
+        match &self.kind {
+            TypeKind::Decimal => "decimal".into(),
+            TypeKind::Whole => "whole".into(),
+            TypeKind::Approximate => "approximate".into(),
+            TypeKind::Money => "money".into(),
+            TypeKind::Percent => "percent".into(),
+            TypeKind::Text => "text".into(),
+            TypeKind::YesNo => "yes_no".into(),
+            TypeKind::List(inner) => format!("list of {}", inner.to_text()),
+        }
+    }
+}
+
+impl Expr {
+    /// A fully bracketed form that shows how the expression was grouped, such as
+    /// `(+ 1 (* 2 3))`.
+    pub fn to_sexpr(&self) -> String {
+        match &self.kind {
+            ExprKind::Number(n) => n.clone(),
+            ExprKind::Money { amount, currency } => format!("{amount} {currency}"),
+            ExprKind::Percent(p) => format!("{p}%"),
+            ExprKind::Text(t) => format!("{t:?}"),
+            ExprKind::YesNo(b) => if *b { "yes" } else { "no" }.into(),
+            ExprKind::Name(n) => n.clone(),
+            ExprKind::Unary { op, operand } => {
+                let op = match op {
+                    UnaryOp::Negate => "-",
+                    UnaryOp::Not => "not",
+                };
+                format!("({op} {})", operand.to_sexpr())
+            }
+            ExprKind::Binary { op, left, right } => {
+                format!("({} {} {})", op.symbol(), left.to_sexpr(), right.to_sexpr())
+            }
+            ExprKind::As { value, ty } => format!("(as {} {})", value.to_sexpr(), ty.to_text()),
+            ExprKind::Call { callee, args } => {
+                let mut s = format!("(call {}", callee.text);
+                for a in args {
+                    let _ = write!(s, " {}", a.to_sexpr());
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::Round {
+                mode,
+                value,
+                places,
+            } => {
+                let mode = match mode {
+                    RoundMode::HalfEven => "round",
+                    RoundMode::HalfUp => "round-half-up",
+                    RoundMode::Up => "round-up",
+                    RoundMode::Down => "round-down",
+                };
+                format!("({mode} {} {places})", value.to_sexpr())
+            }
+            ExprKind::Convert {
+                value,
+                currency,
+                rate,
+            } => format!(
+                "(convert {} {currency} {})",
+                value.to_sexpr(),
+                rate.to_sexpr()
+            ),
+            ExprKind::Split { value, parts } => {
+                format!("(split {} {})", value.to_sexpr(), parts.to_sexpr())
+            }
+            ExprKind::Item { index, list } => {
+                format!("(item {} {})", index.to_sexpr(), list.to_sexpr())
+            }
+            ExprKind::Aggregate { kind, list } => {
+                format!("({} {})", kind.word(), list.to_sexpr())
+            }
+            ExprKind::ValueOf(e) => format!("(value {})", e.to_sexpr()),
+        }
+    }
+}

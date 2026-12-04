@@ -1,0 +1,23 @@
+// savings.doll: decisions and loops.
+
+balance starts at 1000 EUR;
+
+repeat 12 times {
+    add round balance * 0.5% to 2 decimals to balance;
+}
+
+check balance {
+    when 0 EUR to 999.99 EUR { show "Below starting amount"; }
+    otherwise                { show "Grew to", balance; }
+}
+
+payments are 120 EUR, 95 EUR, 143 EUR;
+for each payment in payments {
+    subtract payment from balance;
+}
+
+for each month from 1 to 3 {
+    show "Month", month, "paid", item month of payments;
+}
+
+show "Left:", balance;

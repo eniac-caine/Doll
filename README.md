@@ -21,8 +21,9 @@ if total > 50 USD {
 show "Total:", total;     // Total: 64.77 USD
 ```
 
-> **Status:** design stage. The language is fully specified in
-> [docs/DESIGN.md](docs/DESIGN.md), and work on the compiler is starting.
+> **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
+> and its 0.1 grammar in [docs/grammar.md](docs/grammar.md). The lexer and parser work
+> (`doll check` reports syntax problems); type checking and running programs come next.
 > The examples below show how Doll *will* behave.
 
 ---
@@ -45,6 +46,7 @@ show "Total:", total;     // Total: 64.77 USD
 - [Safety model](#safety-model)
 - [Deliberately left out](#deliberately-left-out)
 - [How Doll is compiled](#how-doll-is-compiled)
+- [Building from source](#building-from-source)
 - [Tooling](#tooling)
 - [Keywords](#keywords)
 - [Roadmap](#roadmap)
@@ -508,6 +510,24 @@ source (.doll)
 | choice | small integer tag |
 
 ---
+
+## Building from source
+
+Doll is written in Rust. With a stable Rust toolchain installed (on Windows, also the
+Visual Studio C++ Build Tools):
+
+```
+cargo build --release
+cargo test
+cargo run -p doll-cli -- check examples/shop.doll
+```
+
+| Folder | Contents |
+|---|---|
+| `crates/doll-syntax` | Lexer, parser, syntax tree and plain-English error messages |
+| `crates/doll-cli` | The `doll` command |
+| `examples/` | Example Doll programs, checked by the test suite |
+| `docs/` | Design document, grammar and Doll Proposals |
 
 ## Tooling
 

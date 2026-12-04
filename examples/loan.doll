@@ -1,0 +1,14 @@
+// loan.doll: monthly payment on a fixed-rate loan.
+
+formula monthly_payment(loan as money, yearly_rate as percent, months as whole) {
+    r is yearly_rate / 12;
+    growth is (1 + r) ^ months;
+    answer round loan * r * growth / (growth - 1) to 2 decimals;
+}
+
+payment is monthly_payment(200_000 USD, 6%, 360);
+total_paid is payment * 360;
+
+show "Monthly payment:", payment;         // 1199.10 USD
+show "Total paid:", total_paid;           // 431676.00 USD
+show "Interest:", total_paid - 200_000 USD;   // 231676.00 USD

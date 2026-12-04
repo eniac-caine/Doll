@@ -1,0 +1,1584 @@
+//! Builds a syntax tree from tokens. The grammar is in `docs/grammar.md` §3–5.
+//!
+//! The parser is hand-written recursive descent. Like the lexer, it doesn't stop at
+//! the first problem: after an error it skips to the end of the statement and carries
+//! on, reporting at most one problem per statement.
+
+use crate::ast::*;
+use crate::diagnostic::Diagnostic;
+use crate::lexer::lex;
+use crate::span::Span;
+use crate::token::{Keyword as K, Token, TokenKind as T};
+
+/// The result of parsing: the program (as much as could be understood) and any problems,
+/// including those found by the lexer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parsed {
+    pub program: Program,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses a whole source file.
+pub fn parse(source: &str) -> Parsed {
+    let lexed = lex(source);
+    let mut p = Parser {
+        src: source,
+        tokens: lexed.tokens,
+        pos: 0,
+        diagnostics: lexed.diagnostics,
+        block_depth: 0,
+        formula_depth: 0,
+        nesting: 0,
+        item_index: 0,
+    };
+    let program = p.program();
+    p.diagnostics.sort_by_key(|d| d.span.start);
+    Parsed {
+        program,
+        diagnostics: p.diagnostics,
+    }
+}
+
+/// Marks that a problem was reported and the current statement should be abandoned.
+#[derive(Debug)]
+struct Stopped;
+
+type PResult<T> = Result<T, Stopped>;
+
+/// Deepest nesting of brackets and prefix operators before the parser gives up.
+const MAX_NESTING: usize = 64;
+
+struct Parser<'a> {
+    src: &'a str,
+    tokens: Vec<Token>,
+    pos: usize,
+    diagnostics: Vec<Diagnostic>,
+    block_depth: usize,
+    formula_depth: usize,
+    nesting: usize,
+    /// Above zero while parsing the index of `item … of`, where `name of` ends the index.
+    item_index: usize,
+}
+
+impl<'a> Parser<'a> {
+    // ===== token helpers =====
+
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
+
+    fn kind(&self) -> &T {
+        &self.peek().kind
+    }
+
+    fn nth_kind(&self, n: usize) -> &T {
+        let i = (self.pos + n).min(self.tokens.len() - 1);
+        &self.tokens[i].kind
+    }
+
+    fn text(&self, token: &Token) -> &'a str {
+        &self.src[token.span.start..token.span.end]
+    }
+
+    fn at_kw(&self, k: K) -> bool {
+        *self.kind() == T::Keyword(k)
+    }
+
+    /// Is the token `n` ahead the contextual word `word`?
+    fn nth_is_word(&self, n: usize, word: &str) -> bool {
+        let i = (self.pos + n).min(self.tokens.len() - 1);
+        let t = &self.tokens[i];
+        t.kind == T::Name && self.text(t) == word
+    }
+
+    fn at_word(&self, word: &str) -> bool {
+        self.nth_is_word(0, word)
+    }
+
+    fn advance(&mut self) -> Token {
+        let t = self.tokens[self.pos].clone();
+        if t.kind != T::Eof {
+            self.pos += 1;
+        }
+        t
+    }
+
+    /// The end of the last token consumed.
+    fn prev_end(&self) -> usize {
+        if self.pos == 0 {
+            0
+        } else {
+            self.tokens[self.pos - 1].span.end
+        }
+    }
+
+    fn span_from(&self, start: usize) -> Span {
+        Span::new(start, self.prev_end().max(start))
+    }
+
+    /// Describes the current token for messages, such as "`show`" or "the end of the file".
+    fn describe_current(&self) -> String {
+        let t = self.peek();
+        match t.kind {
+            T::Eof => "the end of the file".into(),
+            T::Text(_) => "some text".into(),
+            _ => format!("`{}`", self.text(t)),
+        }
+    }
+
+    // ===== problems =====
+
+    fn report(&mut self, span: Span, message: impl Into<String>, help: Option<&str>) {
+        let mut d = Diagnostic::new(message, span);
+        if let Some(h) = help {
+            d = d.with_help(h);
+        }
+        self.diagnostics.push(d);
+    }
+
+    fn error(&mut self, span: Span, message: impl Into<String>, help: Option<&str>) -> Stopped {
+        self.report(span, message, help);
+        Stopped
+    }
+
+    fn error_here(&mut self, message: impl Into<String>, help: Option<&str>) -> Stopped {
+        let span = self.peek().span;
+        self.error(span, message, help)
+    }
+
+    fn not_yet(&mut self, span: Span, what: &str, version: &str) -> Stopped {
+        self.error(
+            span,
+            format!("{what} isn't available yet: it arrives in Doll {version}."),
+            None,
+        )
+    }
+
+    fn enter(&mut self) -> PResult<()> {
+        self.nesting += 1;
+        if self.nesting > MAX_NESTING {
+            return Err(self.error_here(
+                "This calculation is nested too deeply.",
+                Some("split it into smaller named steps."),
+            ));
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.nesting -= 1;
+    }
+
+    // ===== expectations =====
+
+    fn expect(&mut self, kind: T, what: &str, help: Option<&str>) -> PResult<Token> {
+        if *self.kind() == kind {
+            Ok(self.advance())
+        } else {
+            let found = self.describe_current();
+            Err(self.error_here(
+                format!("Doll expected {what} here, but found {found}."),
+                help,
+            ))
+        }
+    }
+
+    fn expect_kw(&mut self, k: K, help: Option<&str>) -> PResult<Token> {
+        self.expect(T::Keyword(k), &format!("`{}`", k.as_str()), help)
+    }
+
+    fn expect_word(&mut self, word: &str, help: Option<&str>) -> PResult<()> {
+        if self.at_word(word) {
+            self.advance();
+            Ok(())
+        } else {
+            let found = self.describe_current();
+            Err(self.error_here(
+                format!("Doll expected `{word}` here, but found {found}."),
+                help,
+            ))
+        }
+    }
+
+    /// Every statement ends with `;`. If it's missing, report it but carry on as if it
+    /// were there, so one missing `;` doesn't hide the next statement.
+    fn expect_semicolon(&mut self) {
+        if *self.kind() == T::Semicolon {
+            self.advance();
+        } else {
+            let at = self.prev_end();
+            self.report(
+                Span::new(at, at),
+                "This statement needs a `;` at the end.",
+                Some("every statement ends with `;`, like a full stop."),
+            );
+        }
+    }
+
+    fn expect_name(&mut self, what: &str) -> PResult<Name> {
+        let t = self.peek().clone();
+        match t.kind {
+            T::Name => {
+                self.advance();
+                Ok(Name {
+                    text: self.text(&t).to_string(),
+                    span: t.span,
+                })
+            }
+            T::Keyword(k) => Err(self.error(
+                t.span,
+                format!("`{}` is a reserved word, so it can't be used as {what}.", k.as_str()),
+                Some("choose another name, such as adding a word: `total_amount`."),
+            )),
+            T::Currency => Err(self.error(
+                t.span,
+                format!(
+                    "`{}` looks like a currency code, so it can't be used as {what}.",
+                    self.text(&t)
+                ),
+                Some("names that are exactly three capital letters are currency codes. Use lowercase letters."),
+            )),
+            _ => {
+                let found = self.describe_current();
+                Err(self.error_here(format!("Doll expected {what} here, but found {found}."), None))
+            }
+        }
+    }
+
+    // ===== recovery =====
+
+    /// Skips to the end of the current statement: past the next `;`, past a balanced
+    /// `{ … }` block, or up to a `}` that closes the enclosing block.
+    fn synchronize(&mut self) {
+        loop {
+            match self.kind() {
+                T::Eof => return,
+                T::Semicolon => {
+                    self.advance();
+                    return;
+                }
+                T::RBrace => {
+                    if self.block_depth > 0 {
+                        return;
+                    }
+                    self.advance();
+                }
+                T::LBrace => {
+                    self.skip_balanced_block();
+                    return;
+                }
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+    }
+
+    fn skip_balanced_block(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.kind() {
+                T::Eof => return,
+                T::LBrace => depth += 1,
+                T::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.advance();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+    }
+
+    // ===== program and statements =====
+
+    fn program(&mut self) -> Program {
+        let mut statements = Vec::new();
+        while *self.kind() != T::Eof {
+            if *self.kind() == T::RBrace {
+                let span = self.advance().span;
+                self.report(
+                    span,
+                    "This `}` doesn't close anything.",
+                    Some("check that every `{` has exactly one matching `}`."),
+                );
+                continue;
+            }
+            match self.statement(true) {
+                Ok(Some(s)) => statements.push(s),
+                Ok(None) => {}
+                Err(Stopped) => self.synchronize(),
+            }
+        }
+        Program { statements }
+    }
+
+    fn statement(&mut self, top_level: bool) -> PResult<Option<Stmt>> {
+        let start = self.peek().span.start;
+        let kind = self.kind().clone();
+        let stmt = match kind {
+            T::Keyword(K::If) => self.if_stmt()?,
+            T::Keyword(K::Check) => self.check_stmt()?,
+            T::Keyword(K::Repeat) => self.repeat_stmt()?,
+            T::Keyword(K::For) => self.for_stmt()?,
+            T::Keyword(K::Formula) => self.formula_stmt(top_level)?,
+            T::Keyword(K::Answer) => self.answer_stmt()?,
+            T::Keyword(K::Show) => self.show_stmt()?,
+            T::Keyword(K::Add) => self.add_stmt()?,
+            T::Keyword(K::Subtract) => self.subtract_stmt()?,
+            T::Name => self.name_stmt()?,
+
+            T::Keyword(k @ (K::Record | K::Choice | K::Missing | K::Fail)) => {
+                let span = self.peek().span;
+                return Err(self.not_yet(span, &format!("`{}`", k.as_str()), "0.2"));
+            }
+            T::Keyword(k @ (K::Use | K::Shared | K::Test | K::Expect)) => {
+                let span = self.peek().span;
+                return Err(self.not_yet(span, &format!("`{}`", k.as_str()), "0.3"));
+            }
+            T::Keyword(K::Realtime) => {
+                let span = self.peek().span;
+                return Err(self.not_yet(span, "`realtime`", "0.6"));
+            }
+            T::Keyword(K::Otherwise) => {
+                return Err(self.error_here(
+                    "This `otherwise` isn't attached to anything.",
+                    Some("`otherwise` follows the `}` of an `if` block, or is the last case inside a `check`."),
+                ));
+            }
+            T::Keyword(K::When) => {
+                return Err(self.error_here(
+                    "`when` can only be used inside a `check` block.",
+                    Some("write `check value { when … { … } }`."),
+                ));
+            }
+            T::Semicolon => {
+                let span = self.advance().span;
+                self.report(span, "There's an extra `;` here.", Some("remove it."));
+                return Ok(None);
+            }
+            T::LBrace => {
+                return Err(self.error_here(
+                    "A block `{ … }` can't stand on its own.",
+                    Some("blocks follow `if`, `check`, `repeat`, `for each` or `formula`."),
+                ));
+            }
+            T::Currency => {
+                return Err(self.error_here(
+                    "A statement can't start with a currency code.",
+                    Some("names that are exactly three capital letters are currency codes. Use lowercase letters for names."),
+                ));
+            }
+            _ => {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("A statement can't start with {found}."),
+                    Some("statements start with a name (`total is …`) or a word such as `if`, `show` or `repeat`."),
+                ));
+            }
+        };
+        Ok(Some(Stmt {
+            kind: stmt,
+            span: self.span_from(start),
+        }))
+    }
+
+    fn name_stmt(&mut self) -> PResult<StmtKind> {
+        let name = self.expect_name("a name")?;
+        match self.kind() {
+            T::Keyword(K::Is) => {
+                self.advance();
+                let value = self.expr()?;
+                self.expect_semicolon();
+                Ok(StmtKind::Binding { name, value })
+            }
+            T::Keyword(K::Are) => {
+                self.advance();
+                let mut items = vec![self.expr()?];
+                while *self.kind() == T::Comma {
+                    self.advance();
+                    items.push(self.expr()?);
+                }
+                self.expect_semicolon();
+                Ok(StmtKind::ListBinding { name, items })
+            }
+            T::Keyword(K::Starts) => {
+                self.advance();
+                self.expect_word("at", Some("write `balance starts at 0 USD;`."))?;
+                let value = self.expr()?;
+                if self.at_word("with") {
+                    let span = self.peek().span;
+                    return Err(self.not_yet(span, "`with N decimals`", "0.2"));
+                }
+                self.expect_semicolon();
+                Ok(StmtKind::Variable { name, value })
+            }
+            T::Keyword(K::Becomes) => {
+                self.advance();
+                let value = self.expr()?;
+                self.expect_semicolon();
+                Ok(StmtKind::Reassign { name, value })
+            }
+            T::LParen => Err(self.error(
+                name.span,
+                format!("The answer of `{}(…)` isn't used.", name.text),
+                Some("give the answer a name, such as `result is …;`, or `show` it."),
+            )),
+            T::Dot => {
+                let span = self.peek().span;
+                Err(self.not_yet(span, "Reading a record field with `.`", "0.2"))
+            }
+            _ => {
+                let found = self.describe_current();
+                Err(self.error_here(
+                    format!(
+                        "After `{}`, Doll expected `is`, `are`, `starts at` or `becomes`, but found {found}.",
+                        name.text
+                    ),
+                    Some("write `price is 10 USD;` for a value that never changes, or `balance starts at 0 USD;` for one that can."),
+                ))
+            }
+        }
+    }
+
+    fn block(&mut self, after: &str) -> PResult<Block> {
+        let help = format!("write `{after} {{ … }}`.");
+        let open = self.expect(T::LBrace, "`{` to start a block", Some(&help))?;
+        self.block_depth += 1;
+        let mut statements = Vec::new();
+        loop {
+            match self.kind() {
+                T::RBrace => {
+                    self.advance();
+                    break;
+                }
+                T::Eof => {
+                    self.block_depth -= 1;
+                    return Err(self.error(
+                        open.span,
+                        "This `{` is never closed.",
+                        Some("add a matching `}` at the end of the block."),
+                    ));
+                }
+                _ => match self.statement(false) {
+                    Ok(Some(s)) => statements.push(s),
+                    Ok(None) => {}
+                    Err(Stopped) => self.synchronize(),
+                },
+            }
+        }
+        self.block_depth -= 1;
+        Ok(Block {
+            statements,
+            span: self.span_from(open.span.start),
+        })
+    }
+
+    fn if_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance();
+        let cond = self.expr()?;
+        let body = self.block("if condition")?;
+        let mut branches = vec![(cond, body)];
+        let mut otherwise = None;
+        while self.at_kw(K::Otherwise) {
+            self.advance();
+            if self.at_kw(K::If) {
+                self.advance();
+                let cond = self.expr()?;
+                let body = self.block("otherwise if condition")?;
+                branches.push((cond, body));
+            } else {
+                otherwise = Some(self.block("otherwise")?);
+                break;
+            }
+        }
+        Ok(StmtKind::If {
+            branches,
+            otherwise,
+        })
+    }
+
+    fn check_stmt(&mut self) -> PResult<StmtKind> {
+        let check_span = self.advance().span;
+        let subject = self.expr()?;
+        self.expect(
+            T::LBrace,
+            "`{`",
+            Some("write `check value { when … { … } }`."),
+        )?;
+        self.block_depth += 1;
+        let result = self.check_arms(check_span);
+        self.block_depth -= 1;
+        let (arms, otherwise) = result?;
+        Ok(StmtKind::Check {
+            subject,
+            arms,
+            otherwise,
+        })
+    }
+
+    fn check_arms(&mut self, check_span: Span) -> PResult<(Vec<WhenArm>, Option<Block>)> {
+        let mut arms = Vec::new();
+        let mut otherwise: Option<Block> = None;
+        loop {
+            match self.kind() {
+                T::Keyword(K::When) => {
+                    let when_span = self.advance().span;
+                    if otherwise.is_some() {
+                        self.report(
+                            when_span,
+                            "A `when` can't come after `otherwise`.",
+                            Some("`otherwise` must be the last case in a `check`."),
+                        );
+                    }
+                    let mut patterns = vec![self.pattern()?];
+                    while *self.kind() == T::Comma {
+                        self.advance();
+                        patterns.push(self.pattern()?);
+                    }
+                    let body = self.block("when value")?;
+                    arms.push(WhenArm { patterns, body });
+                }
+                T::Keyword(K::Otherwise) => {
+                    let span = self.advance().span;
+                    let body = self.block("otherwise")?;
+                    if otherwise.is_some() {
+                        self.report(span, "This `check` already has an `otherwise`.", None);
+                    } else {
+                        otherwise = Some(body);
+                    }
+                }
+                T::RBrace => {
+                    self.advance();
+                    break;
+                }
+                T::Eof => {
+                    return Err(self.error(
+                        check_span,
+                        "This `check` is never closed with `}`.",
+                        None,
+                    ));
+                }
+                _ => {
+                    let found = self.describe_current();
+                    self.report(
+                        self.peek().span,
+                        format!("Inside `check`, each case starts with `when` or `otherwise`, but found {found}."),
+                        None,
+                    );
+                    // Skip to the next case or the end of the check.
+                    while !matches!(
+                        self.kind(),
+                        T::Keyword(K::When | K::Otherwise) | T::RBrace | T::Eof
+                    ) {
+                        if *self.kind() == T::LBrace {
+                            self.skip_balanced_block();
+                        } else {
+                            self.advance();
+                        }
+                    }
+                }
+            }
+        }
+        if arms.is_empty() {
+            self.report(
+                check_span,
+                "This `check` has no `when` cases.",
+                Some("add at least one `when value { … }`."),
+            );
+        }
+        Ok((arms, otherwise))
+    }
+
+    fn pattern(&mut self) -> PResult<Pattern> {
+        let low = self.expr()?;
+        let high = if self.at_word("to") {
+            self.advance();
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        Ok(Pattern { low, high })
+    }
+
+    fn repeat_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance();
+        let count = self.expr()?;
+        self.expect_word("times", Some("write `repeat 12 times { … }`."))?;
+        let body = self.block("repeat 12 times")?;
+        Ok(StmtKind::Repeat { count, body })
+    }
+
+    fn for_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance();
+        self.expect_kw(
+            K::Each,
+            Some("write `for each month from 1 to 12 { … }` or `for each payment in payments { … }`."),
+        )?;
+        let var = self.expect_name("the name of each value")?;
+        if self.at_word("from") {
+            self.advance();
+            let from = self.expr()?;
+            self.expect_word("to", Some("write `for each month from 1 to 12 { … }`."))?;
+            let to = self.expr()?;
+            let body = self.block("for each … from … to …")?;
+            Ok(StmtKind::ForRange {
+                var,
+                from,
+                to,
+                body,
+            })
+        } else if self.at_word("in") {
+            self.advance();
+            let list = self.expr()?;
+            let body = self.block("for each … in …")?;
+            Ok(StmtKind::ForIn { var, list, body })
+        } else {
+            let found = self.describe_current();
+            Err(self.error_here(
+                format!("Doll expected `from` or `in` here, but found {found}."),
+                Some("write `for each month from 1 to 12 { … }` or `for each payment in payments { … }`."),
+            ))
+        }
+    }
+
+    fn formula_stmt(&mut self, top_level: bool) -> PResult<StmtKind> {
+        let keyword = self.advance().span;
+        if !top_level {
+            self.report(
+                keyword,
+                "A formula can't be defined inside a block.",
+                Some("move the formula to the top level of the file."),
+            );
+        }
+        let name = self.expect_name("the formula's name")?;
+        self.expect(
+            T::LParen,
+            "`(`",
+            Some("write `formula name(input as kind) { … }`."),
+        )?;
+        let mut params = Vec::new();
+        if *self.kind() != T::RParen {
+            loop {
+                let pname = self.expect_name("an input name")?;
+                let ty = if self.at_kw(K::As) {
+                    self.advance();
+                    Some(self.parse_type()?)
+                } else {
+                    None
+                };
+                params.push(Param { name: pname, ty });
+                if *self.kind() == T::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(
+            T::RParen,
+            "`)` or `,`",
+            Some("separate inputs with commas and close them with `)`."),
+        )?;
+        self.formula_depth += 1;
+        let body = self.block("formula name(…)");
+        self.formula_depth -= 1;
+        Ok(StmtKind::Formula {
+            name,
+            params,
+            body: body?,
+        })
+    }
+
+    fn answer_stmt(&mut self) -> PResult<StmtKind> {
+        let span = self.advance().span;
+        if self.formula_depth == 0 {
+            self.report(
+                span,
+                "`answer` can only be used inside a formula.",
+                Some("use `show` to display a value."),
+            );
+        }
+        let value = self.expr()?;
+        self.expect_semicolon();
+        Ok(StmtKind::Answer(value))
+    }
+
+    fn show_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance();
+        let mut items = vec![self.expr()?];
+        while *self.kind() == T::Comma {
+            self.advance();
+            items.push(self.expr()?);
+        }
+        self.expect_semicolon();
+        Ok(StmtKind::Show(items))
+    }
+
+    fn add_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance();
+        let amount = self.expr()?;
+        self.expect_word("to", Some("write `add 250 EUR to balance;`."))?;
+        let target = self.expect_name("the name of the value to change")?;
+        self.expect_semicolon();
+        Ok(StmtKind::Add { amount, target })
+    }
+
+    fn subtract_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance();
+        let amount = self.expr()?;
+        self.expect_word("from", Some("write `subtract 20 EUR from balance;`."))?;
+        let target = self.expect_name("the name of the value to change")?;
+        self.expect_semicolon();
+        Ok(StmtKind::Subtract { amount, target })
+    }
+
+    // ===== types =====
+
+    fn parse_type(&mut self) -> PResult<Type> {
+        let t = self.peek().clone();
+        let start = t.span.start;
+        let word = self.text(&t);
+        let kind = match (&t.kind, word) {
+            (T::Name, "decimal") => TypeKind::Decimal,
+            (T::Name, "whole") => TypeKind::Whole,
+            (T::Name, "approximate") => TypeKind::Approximate,
+            (T::Name, "money") => TypeKind::Money,
+            (T::Name, "percent") => TypeKind::Percent,
+            (T::Name, "text") => TypeKind::Text,
+            (T::Name, "yes_no") => TypeKind::YesNo,
+            (T::Name, "list") => {
+                self.advance();
+                self.expect_kw(K::Of, Some("write `list of money`."))?;
+                let inner = self.parse_type()?;
+                return Ok(Type {
+                    kind: TypeKind::List(Box::new(inner)),
+                    span: self.span_from(start),
+                });
+            }
+            (T::Keyword(K::Yes), _) => {
+                return Err(self.error_here(
+                    "That isn't a kind of value.",
+                    Some("the kind for yes/no values is written `yes_no`."),
+                ));
+            }
+            _ => {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("{found} isn't a kind of value."),
+                    Some("the kinds are `decimal`, `whole`, `approximate`, `money`, `percent`, `text`, `yes_no` and `list of …`."),
+                ));
+            }
+        };
+        self.advance();
+        Ok(Type { kind, span: t.span })
+    }
+
+    // ===== expressions =====
+
+    fn expr(&mut self) -> PResult<Expr> {
+        self.enter()?;
+        let result = self.or_expr();
+        self.leave();
+        result
+    }
+
+    fn binary(left: Expr, op: BinaryOp, right: Expr) -> Expr {
+        let span = Span::new(left.span.start, right.span.end);
+        Expr {
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+            span,
+        }
+    }
+
+    fn or_expr(&mut self) -> PResult<Expr> {
+        let mut left = self.and_expr()?;
+        while self.at_kw(K::Or) {
+            if matches!(self.nth_kind(1), T::Keyword(K::Else | K::Stop)) {
+                let span = Span::new(self.peek().span.start, self.tokens[self.pos + 1].span.end);
+                let what = format!("`{}`", &self.src[span.start..span.end]);
+                return Err(self.not_yet(span, &what, "0.2"));
+            }
+            self.advance();
+            let right = self.and_expr()?;
+            left = Self::binary(left, BinaryOp::Or, right);
+        }
+        Ok(left)
+    }
+
+    fn and_expr(&mut self) -> PResult<Expr> {
+        let mut left = self.not_expr()?;
+        while self.at_kw(K::And) {
+            self.advance();
+            let right = self.not_expr()?;
+            left = Self::binary(left, BinaryOp::And, right);
+        }
+        Ok(left)
+    }
+
+    fn not_expr(&mut self) -> PResult<Expr> {
+        if self.at_kw(K::Not) {
+            let start = self.advance().span.start;
+            self.enter()?;
+            let operand = self.not_expr();
+            self.leave();
+            let operand = operand?;
+            return Ok(Expr {
+                span: Span::new(start, operand.span.end),
+                kind: ExprKind::Unary {
+                    op: UnaryOp::Not,
+                    operand: Box::new(operand),
+                },
+            });
+        }
+        self.comparison()
+    }
+
+    fn comparison_op(&self) -> Option<BinaryOp> {
+        Some(match self.kind() {
+            T::EqualEqual => BinaryOp::Equal,
+            T::NotEqual => BinaryOp::NotEqual,
+            T::Less => BinaryOp::Less,
+            T::Greater => BinaryOp::Greater,
+            T::LessEqual => BinaryOp::LessEqual,
+            T::GreaterEqual => BinaryOp::GreaterEqual,
+            _ => return None,
+        })
+    }
+
+    fn comparison(&mut self) -> PResult<Expr> {
+        let left = self.sum()?;
+        let Some(op) = self.comparison_op() else {
+            return Ok(left);
+        };
+        self.advance();
+        let right = self.sum()?;
+        if self.comparison_op().is_some() {
+            return Err(self.error_here(
+                "Comparisons can't be chained.",
+                Some("write `a < b and b < c`."),
+            ));
+        }
+        Ok(Self::binary(left, op, right))
+    }
+
+    fn sum(&mut self) -> PResult<Expr> {
+        let mut left = self.product()?;
+        loop {
+            let op = match self.kind() {
+                T::Plus => BinaryOp::Add,
+                T::Minus => BinaryOp::Subtract,
+                _ => return Ok(left),
+            };
+            self.advance();
+            let right = self.product()?;
+            left = Self::binary(left, op, right);
+        }
+    }
+
+    fn product(&mut self) -> PResult<Expr> {
+        let mut left = self.unary()?;
+        loop {
+            let op = match self.kind() {
+                T::Star => BinaryOp::Multiply,
+                T::Slash => BinaryOp::Divide,
+                _ => return Ok(left),
+            };
+            self.advance();
+            let right = self.unary()?;
+            left = Self::binary(left, op, right);
+        }
+    }
+
+    fn unary(&mut self) -> PResult<Expr> {
+        if *self.kind() == T::Minus {
+            let start = self.advance().span.start;
+            self.enter()?;
+            let operand = self.unary();
+            self.leave();
+            let operand = operand?;
+            return Ok(Expr {
+                span: Span::new(start, operand.span.end),
+                kind: ExprKind::Unary {
+                    op: UnaryOp::Negate,
+                    operand: Box::new(operand),
+                },
+            });
+        }
+        self.power()
+    }
+
+    fn power(&mut self) -> PResult<Expr> {
+        let base = self.postfix()?;
+        if *self.kind() == T::Caret {
+            self.advance();
+            // Right-associative, and the exponent may be negative: `2 ^ -1`.
+            self.enter()?;
+            let exponent = self.unary();
+            self.leave();
+            return Ok(Self::binary(base, BinaryOp::Power, exponent?));
+        }
+        Ok(base)
+    }
+
+    fn postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            if self.at_kw(K::As) {
+                self.advance();
+                let ty = self.parse_type()?;
+                e = Expr {
+                    span: Span::new(e.span.start, ty.span.end),
+                    kind: ExprKind::As {
+                        value: Box::new(e),
+                        ty,
+                    },
+                };
+            } else if *self.kind() == T::Dot {
+                let span = self.peek().span;
+                return Err(self.not_yet(span, "Reading a record field with `.`", "0.2"));
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> PResult<Expr> {
+        let t = self.peek().clone();
+        let start = t.span.start;
+        let kind = match &t.kind {
+            T::Number(n) => {
+                self.advance();
+                if *self.kind() == T::Currency {
+                    let cur = self.advance();
+                    ExprKind::Money {
+                        amount: n.clone(),
+                        currency: self.text(&cur).to_string(),
+                    }
+                } else {
+                    ExprKind::Number(n.clone())
+                }
+            }
+            T::Percent(p) => {
+                self.advance();
+                ExprKind::Percent(p.clone())
+            }
+            T::Text(s) => {
+                self.advance();
+                ExprKind::Text(s.clone())
+            }
+            T::Keyword(K::Yes) => {
+                self.advance();
+                ExprKind::YesNo(true)
+            }
+            T::Keyword(K::No) => {
+                self.advance();
+                ExprKind::YesNo(false)
+            }
+            T::LParen => {
+                self.advance();
+                let inner = self.expr()?;
+                if *self.kind() != T::RParen {
+                    let found = self.describe_current();
+                    return Err(self.error(
+                        t.span,
+                        format!("This `(` isn't closed: Doll found {found} where `)` should be."),
+                        Some("add the missing `)`."),
+                    ));
+                }
+                self.advance();
+                // Keep the inner expression, but let its span cover the brackets.
+                return Ok(Expr {
+                    kind: inner.kind,
+                    span: self.span_from(start),
+                });
+            }
+            T::Keyword(K::Round) => self.round_phrase()?,
+            T::Keyword(K::Convert) => self.convert_phrase()?,
+            T::Keyword(K::Split) => self.split_phrase()?,
+            T::Keyword(K::Missing) => return Err(self.not_yet(t.span, "`missing`", "0.2")),
+            T::Date => return Err(self.not_yet(t.span, "A date", "0.3")),
+            T::Currency => {
+                let code = self.text(&t);
+                let help = format!("put an amount before it, such as `10 {code}`.");
+                return Err(self.error(
+                    t.span,
+                    format!("`{code}` is a currency code on its own."),
+                    Some(&help),
+                ));
+            }
+            T::Name => self.name_primary(&t)?,
+            T::Semicolon => {
+                return Err(self.error_here(
+                    "Something is missing before this `;`.",
+                    Some("a value or calculation is needed here."),
+                ));
+            }
+            _ => {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("Doll expected a value here, but found {found}."),
+                    None,
+                ));
+            }
+        };
+        Ok(Expr {
+            kind,
+            span: self.span_from(start),
+        })
+    }
+
+    /// A primary expression that starts with a name: a plain name, a call, or a phrase
+    /// such as `total of sales` or `item 2 of payments`.
+    fn name_primary(&mut self, t: &Token) -> PResult<ExprKind> {
+        let word = self.text(t);
+
+        if *self.nth_kind(1) == T::Keyword(K::Of) {
+            if let Some(kind) = Aggregate::from_word(word) {
+                self.advance();
+                self.advance();
+                let list = self.primary()?;
+                return Ok(ExprKind::Aggregate {
+                    kind,
+                    list: Box::new(list),
+                });
+            }
+            if word == "value" {
+                self.advance();
+                self.advance();
+                let inner = self.primary()?;
+                return Ok(ExprKind::ValueOf(Box::new(inner)));
+            }
+            if matches!(word, "derivative" | "gradient" | "integral") {
+                return Err(self.not_yet(t.span, &format!("`{word} of`"), "0.4"));
+            }
+            if word != "item" && self.item_index == 0 {
+                let help = "the phrases are `total of`, `average of`, `largest of`, `smallest of`, `count of`, `item … of` and `value of`.";
+                return Err(self.error(
+                    t.span,
+                    format!("`{word} of …` isn't something Doll knows."),
+                    Some(help),
+                ));
+            }
+        }
+
+        if word == "second" && self.nth_is_word(1, "derivative") {
+            return Err(self.not_yet(t.span, "`second derivative of`", "0.4"));
+        }
+        if word == "matrix" && *self.nth_kind(1) == T::LBrace {
+            return Err(self.not_yet(t.span, "`matrix`", "0.4"));
+        }
+
+        if word == "item" && matches!(self.nth_kind(1), T::Number(_) | T::Name | T::LParen) {
+            self.advance();
+            self.item_index += 1;
+            let index = self.sum();
+            self.item_index -= 1;
+            let index = index?;
+            self.expect_kw(K::Of, Some("write `item 1 of payments`."))?;
+            let list = self.primary()?;
+            return Ok(ExprKind::Item {
+                index: Box::new(index),
+                list: Box::new(list),
+            });
+        }
+
+        let name = Name {
+            text: word.to_string(),
+            span: t.span,
+        };
+        self.advance();
+
+        if *self.kind() == T::LParen {
+            self.advance();
+            let mut args = Vec::new();
+            if *self.kind() != T::RParen {
+                loop {
+                    args.push(self.expr()?);
+                    if *self.kind() == T::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(
+                T::RParen,
+                "`)` or `,`",
+                Some("separate inputs with commas and close them with `)`."),
+            )?;
+            return Ok(ExprKind::Call { callee: name, args });
+        }
+
+        Ok(ExprKind::Name(name.text))
+    }
+
+    fn round_phrase(&mut self) -> PResult<ExprKind> {
+        self.advance();
+        let mode = if self.at_word("half") && self.nth_is_word(1, "up") {
+            self.advance();
+            self.advance();
+            RoundMode::HalfUp
+        } else if (self.at_word("up") || self.at_word("down")) && !self.nth_is_word(1, "to") {
+            let up = self.at_word("up");
+            self.advance();
+            if up { RoundMode::Up } else { RoundMode::Down }
+        } else {
+            RoundMode::HalfEven
+        };
+        let value = self.sum()?;
+        self.expect_word("to", Some("write `round amount to 2 decimals`."))?;
+
+        let places_token = self.peek().clone();
+        let places = match &places_token.kind {
+            T::Number(n) if !n.contains('.') => match n.parse::<u32>() {
+                Ok(p) => p,
+                Err(_) => {
+                    return Err(self.error_here("That's far too many decimal places.", None));
+                }
+            },
+            _ => {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("Doll expected the number of decimal places here, but found {found}."),
+                    Some("write a whole number, such as `round amount to 2 decimals`."),
+                ));
+            }
+        };
+        self.advance();
+        if self.at_word("decimal") {
+            return Err(self.error_here(
+                "Write `decimals` here.",
+                Some("write `to 1 decimals`, `to 2 decimals` and so on."),
+            ));
+        }
+        self.expect_word("decimals", Some("write `round amount to 2 decimals`."))?;
+        Ok(ExprKind::Round {
+            mode,
+            value: Box::new(value),
+            places,
+        })
+    }
+
+    fn convert_phrase(&mut self) -> PResult<ExprKind> {
+        self.advance();
+        let value = self.sum()?;
+        let help = "write `convert 100 USD to EUR at 0.92`.";
+        self.expect_word("to", Some(help))?;
+        let cur = self.expect(T::Currency, "a currency code such as `EUR`", Some(help))?;
+        self.expect_word("at", Some(help))?;
+        let rate = self.primary()?;
+        Ok(ExprKind::Convert {
+            value: Box::new(value),
+            currency: self.text(&cur).to_string(),
+            rate: Box::new(rate),
+        })
+    }
+
+    fn split_phrase(&mut self) -> PResult<ExprKind> {
+        self.advance();
+        let value = self.sum()?;
+        self.expect_word("into", Some("write `split 100 USD into 3`."))?;
+        let parts = self.primary()?;
+        Ok(ExprKind::Split {
+            value: Box::new(value),
+            parts: Box::new(parts),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parses `src`, asserting there are no problems.
+    fn ok(src: &str) -> Program {
+        let parsed = parse(src);
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "unexpected problems in {src:?}: {:#?}",
+            parsed.diagnostics
+        );
+        parsed.program
+    }
+
+    /// Parses `x is <expr>;` and returns the expression in bracketed form.
+    fn expr(src: &str) -> String {
+        let program = ok(&format!("x is {src};"));
+        match &program.statements[0].kind {
+            StmtKind::Binding { value, .. } => value.to_sexpr(),
+            other => panic!("expected a binding, got {other:?}"),
+        }
+    }
+
+    fn problems(src: &str) -> Vec<String> {
+        parse(src)
+            .diagnostics
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    }
+
+    // ----- expressions -----
+
+    #[test]
+    fn literals() {
+        assert_eq!(expr("1_000.50"), "1000.50");
+        assert_eq!(expr("19.99 USD"), "19.99 USD");
+        assert_eq!(expr("8%"), "8%");
+        assert_eq!(expr("\"hi\""), "\"hi\"");
+        assert_eq!(expr("yes"), "yes");
+        assert_eq!(expr("no"), "no");
+    }
+
+    #[test]
+    fn arithmetic_precedence() {
+        assert_eq!(expr("1 + 2 * 3"), "(+ 1 (* 2 3))");
+        assert_eq!(expr("(1 + 2) * 3"), "(* (+ 1 2) 3)");
+        assert_eq!(expr("10 - 4 - 3"), "(- (- 10 4) 3)");
+        assert_eq!(expr("8 / 4 / 2"), "(/ (/ 8 4) 2)");
+    }
+
+    #[test]
+    fn power_is_right_associative_and_above_negation() {
+        assert_eq!(expr("2 ^ 3 ^ 2"), "(^ 2 (^ 3 2))");
+        assert_eq!(expr("-2 ^ 2"), "(- (^ 2 2))");
+        assert_eq!(expr("2 ^ -1"), "(^ 2 (- 1))");
+        assert_eq!(expr("(1 + r) ^ months"), "(^ (+ 1 r) months)");
+    }
+
+    #[test]
+    fn as_binds_tighter_than_arithmetic() {
+        assert_eq!(
+            expr("3 as whole + 4 as whole"),
+            "(+ (as 3 whole) (as 4 whole))"
+        );
+        assert_eq!(expr("2 ^ 3 as whole"), "(^ 2 (as 3 whole))");
+        assert_eq!(expr("x as list of money"), "(as x list of money)");
+    }
+
+    #[test]
+    fn logic_and_comparison() {
+        assert_eq!(expr("a > 1 and b < 2"), "(and (> a 1) (< b 2))");
+        assert_eq!(expr("a or b and not c"), "(or a (and b (not c)))");
+        assert_eq!(expr("not a == b"), "(not (== a b))");
+        assert_eq!(expr("total >= 50 USD"), "(>= total 50 USD)");
+    }
+
+    #[test]
+    fn calls() {
+        assert_eq!(expr("f()"), "(call f)");
+        assert_eq!(
+            expr("monthly_payment(200_000 USD, 6%, 360)"),
+            "(call monthly_payment 200000 USD 6% 360)"
+        );
+        assert_eq!(expr("max(a - b, 0) * 2"), "(* (call max (- a b) 0) 2)");
+    }
+
+    #[test]
+    fn round_phrases() {
+        assert_eq!(
+            expr("round price * quantity * (1 + tax) to 2 decimals"),
+            "(round (* (* price quantity) (+ 1 tax)) 2)"
+        );
+        assert_eq!(expr("round a to 2 decimals + 1"), "(+ (round a 2) 1)");
+        assert_eq!(expr("round half up a to 2 decimals"), "(round-half-up a 2)");
+        assert_eq!(expr("round up a to 0 decimals"), "(round-up a 0)");
+        assert_eq!(
+            expr("round down a * 2 to 3 decimals"),
+            "(round-down (* a 2) 3)"
+        );
+        // `up` as a plain name being rounded
+        assert_eq!(expr("round up to 2 decimals"), "(round up 2)");
+    }
+
+    #[test]
+    fn money_phrases() {
+        assert_eq!(
+            expr("convert 100 USD to EUR at 0.92"),
+            "(convert 100 USD EUR 0.92)"
+        );
+        assert_eq!(
+            expr("convert 100 USD to EUR at rate * 1.01"),
+            "(* (convert 100 USD EUR rate) 1.01)"
+        );
+        assert_eq!(expr("split 100 USD into 3"), "(split 100 USD 3)");
+        assert_eq!(
+            expr("value of price as approximate"),
+            "(as (value price) approximate)"
+        );
+    }
+
+    #[test]
+    fn list_phrases() {
+        assert_eq!(expr("total of sales + 5"), "(+ (total sales) 5)");
+        assert_eq!(expr("average of returns"), "(average returns)");
+        assert_eq!(expr("count of invoices"), "(count invoices)");
+        assert_eq!(expr("item 1 of payments"), "(item 1 payments)");
+        assert_eq!(expr("item n + 1 of payments"), "(item (+ n 1) payments)");
+        assert_eq!(expr("item month of payments"), "(item month payments)");
+        assert_eq!(expr("item count of xs of ys"), "(item (count xs) ys)");
+        // Contextual words are ordinary names elsewhere.
+        assert_eq!(expr("total + item"), "(+ total item)");
+    }
+
+    // ----- statements -----
+
+    #[test]
+    fn value_statements() {
+        let p = ok("price is 19.99 USD;\n\
+                    balance starts at 1000 EUR;\n\
+                    add 250 EUR to balance;\n\
+                    subtract 20 EUR from balance;\n\
+                    balance becomes balance - 20 EUR;\n\
+                    payments are 1200 USD, 950 USD, 1430 USD;");
+        let kinds: Vec<&str> = p
+            .statements
+            .iter()
+            .map(|s| match &s.kind {
+                StmtKind::Binding { .. } => "binding",
+                StmtKind::Variable { .. } => "variable",
+                StmtKind::Add { .. } => "add",
+                StmtKind::Subtract { .. } => "subtract",
+                StmtKind::Reassign { .. } => "reassign",
+                StmtKind::ListBinding { items, .. } => {
+                    assert_eq!(items.len(), 3);
+                    "list"
+                }
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["binding", "variable", "add", "subtract", "reassign", "list"]
+        );
+    }
+
+    #[test]
+    fn if_chain() {
+        let p = ok("if balance < 0 USD { show \"Overdrawn\"; } \
+                    otherwise if balance < 100 USD { show \"Low\"; } \
+                    otherwise { show \"OK\"; }");
+        match &p.statements[0].kind {
+            StmtKind::If {
+                branches,
+                otherwise,
+            } => {
+                assert_eq!(branches.len(), 2);
+                assert!(otherwise.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_with_ranges() {
+        let p = ok("check score {\n\
+                      when 750 to 900 { show \"Excellent\"; }\n\
+                      when 650 to 749, 1 { show \"Good\"; }\n\
+                      otherwise { show \"Needs review\"; }\n\
+                    }");
+        match &p.statements[0].kind {
+            StmtKind::Check {
+                arms, otherwise, ..
+            } => {
+                assert_eq!(arms.len(), 2);
+                assert_eq!(arms[1].patterns.len(), 2);
+                assert!(arms[0].patterns[0].high.is_some());
+                assert!(arms[1].patterns[1].high.is_none());
+                assert!(otherwise.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn loops() {
+        let p = ok("repeat 12 times { add balance * 0.5% to balance; }\n\
+                    for each month from 1 to 12 { show month; }\n\
+                    for each payment in payments { show payment; }");
+        assert!(matches!(p.statements[0].kind, StmtKind::Repeat { .. }));
+        assert!(matches!(p.statements[1].kind, StmtKind::ForRange { .. }));
+        assert!(matches!(p.statements[2].kind, StmtKind::ForIn { .. }));
+    }
+
+    #[test]
+    fn formula_definition() {
+        let p = ok(
+            "formula monthly_payment(loan as money, yearly_rate as percent, months as whole) {\n\
+                      r is yearly_rate / 12;\n\
+                      growth is (1 + r) ^ months;\n\
+                      answer round loan * r * growth / (growth - 1) to 2 decimals;\n\
+                    }\n\
+                    payment is monthly_payment(200_000 USD, 6%, 360);",
+        );
+        match &p.statements[0].kind {
+            StmtKind::Formula { name, params, body } => {
+                assert_eq!(name.text, "monthly_payment");
+                assert_eq!(params.len(), 3);
+                assert_eq!(params[2].ty.as_ref().unwrap().kind, TypeKind::Whole);
+                assert_eq!(body.statements.len(), 3);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn shop_example() {
+        let p = ok("price is 19.99 USD;\n\
+                    quantity is 3;\n\
+                    tax is 8%;\n\
+                    total is round price * quantity * (1 + tax) to 2 decimals;\n\
+                    if total > 50 USD {\n    show \"Free shipping\";\n}\n\
+                    show \"Total:\", total;     // Total: 64.77 USD\n");
+        assert_eq!(p.statements.len(), 6);
+    }
+
+    #[test]
+    fn spans_cover_statements() {
+        let src = "price is 19.99 USD;";
+        let p = ok(src);
+        let s = &p.statements[0];
+        assert_eq!(&src[s.span.start..s.span.end], src);
+        if let StmtKind::Binding { value, .. } = &s.kind {
+            assert_eq!(&src[value.span.start..value.span.end], "19.99 USD");
+        }
+    }
+
+    // ----- problems -----
+
+    #[test]
+    fn missing_semicolon_does_not_hide_next_statement() {
+        let parsed = parse("a is 1\nb is 2;");
+        assert_eq!(
+            parsed
+                .diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["This statement needs a `;` at the end."]
+        );
+        assert_eq!(parsed.program.statements.len(), 2);
+    }
+
+    #[test]
+    fn one_problem_per_statement_and_recovery() {
+        let parsed = parse("a is ;\nb is 2;\nc is * 3;\nd is 4;");
+        assert_eq!(parsed.diagnostics.len(), 2);
+        assert_eq!(parsed.program.statements.len(), 2);
+    }
+
+    #[test]
+    fn helpful_messages() {
+        assert_eq!(
+            problems("a < b < c;").len(),
+            1,
+            "statement can't start with a name followed by <"
+        );
+        assert_eq!(
+            problems("x is a < b < c;"),
+            vec!["Comparisons can't be chained."]
+        );
+        assert_eq!(
+            problems("price 10;"),
+            vec![
+                "After `price`, Doll expected `is`, `are`, `starts at` or `becomes`, but found `10`."
+            ]
+        );
+        assert_eq!(
+            problems("show is 5;"),
+            vec!["Doll expected a value here, but found `is`."]
+        );
+        assert_eq!(
+            problems("x is round a to 2;"),
+            vec!["Doll expected `decimals` here, but found `;`."]
+        );
+        assert_eq!(
+            problems("answer 5;"),
+            vec!["`answer` can only be used inside a formula."]
+        );
+        assert_eq!(
+            problems("if a { formula f() { answer 1; } }"),
+            vec!["A formula can't be defined inside a block."]
+        );
+        assert_eq!(
+            problems("x is USD;"),
+            vec!["`USD` is a currency code on its own."]
+        );
+        assert_eq!(
+            problems("x is (1 + 2;"),
+            vec!["This `(` isn't closed: Doll found `;` where `)` should be."]
+        );
+        assert_eq!(problems("}"), vec!["This `}` doesn't close anything."]);
+        assert_eq!(
+            problems("if a { show 1;"),
+            vec!["This `{` is never closed."]
+        );
+        assert_eq!(
+            problems("x is foo of bar;"),
+            vec!["`foo of …` isn't something Doll knows."]
+        );
+        assert_eq!(
+            problems("check a { otherwise { show 1; } when 1 { show 2; } }"),
+            vec!["A `when` can't come after `otherwise`."]
+        );
+        assert_eq!(problems("f(1);"), vec!["The answer of `f(…)` isn't used."]);
+        assert_eq!(
+            problems("x is 1 as dollars;"),
+            vec!["`dollars` isn't a kind of value."]
+        );
+    }
+
+    #[test]
+    fn later_features_say_when_they_arrive() {
+        assert_eq!(
+            problems("record Loan { }"),
+            vec!["`record` isn't available yet: it arrives in Doll 0.2."]
+        );
+        assert_eq!(
+            problems("x is largest of s or else 0;"),
+            vec!["`or else` isn't available yet: it arrives in Doll 0.2."]
+        );
+        assert_eq!(
+            problems("x is a.b;"),
+            vec!["Reading a record field with `.` isn't available yet: it arrives in Doll 0.2."]
+        );
+        assert_eq!(
+            problems("b starts at 0 USD with 2 decimals;"),
+            vec!["`with N decimals` isn't available yet: it arrives in Doll 0.2."]
+        );
+        assert_eq!(
+            problems("d is 2026-12-03;"),
+            vec!["A date isn't available yet: it arrives in Doll 0.3."]
+        );
+        assert_eq!(
+            problems("use \"loans.doll\";"),
+            vec!["`use` isn't available yet: it arrives in Doll 0.3."]
+        );
+        assert_eq!(
+            problems("s is derivative of x ^ 2 by x at 1;"),
+            vec!["`derivative of` isn't available yet: it arrives in Doll 0.4."]
+        );
+    }
+
+    #[test]
+    fn deep_nesting_is_reported_not_crashed() {
+        let src = format!("x is {}1{};", "(".repeat(500), ")".repeat(500));
+        assert_eq!(
+            problems(&src),
+            vec!["This calculation is nested too deeply."]
+        );
+        let src = format!("x is {}1;", "-".repeat(500));
+        assert_eq!(
+            problems(&src),
+            vec!["This calculation is nested too deeply."]
+        );
+    }
+}

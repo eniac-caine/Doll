@@ -1,0 +1,13 @@
+// shop.doll: the first program in the README.
+
+price is 19.99 USD;
+quantity is 3;
+tax is 8%;
+
+total is round price * quantity * (1 + tax) to 2 decimals;
+
+if total > 50 USD {
+    show "Free shipping";
+}
+
+show "Total:", total;     // Total: 64.77 USD
