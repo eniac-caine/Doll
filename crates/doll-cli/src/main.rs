@@ -8,7 +8,7 @@ Usage: doll <command> <file.doll>
 
 Commands:
   run      Run a program (coming in 0.1)
-  check    Look for problems without running (grammar only for now)
+  check    Look for problems without running
   tokens   Show how Doll splits a file into tokens
   help     Show this message
   version  Show the Doll version
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         },
         Some(cmd @ ("run" | "build" | "test")) => {
             eprintln!(
-                "`doll {cmd}` isn't available yet. The lexer and parser are ready; the type checker is next."
+                "`doll {cmd}` isn't available yet. The parser and type checker are ready; running programs is next."
             );
             ExitCode::FAILURE
         }
@@ -84,8 +84,15 @@ fn check(path: &str) -> ExitCode {
         Err(code) => return code,
     };
     let parsed = parse(&file.text);
-    let code = report(&file, &parsed.diagnostics);
-    if parsed.diagnostics.is_empty() {
+    // Kinds are checked only once the grammar is right: a half-parsed program
+    // would give confusing follow-on problems.
+    let problems = if parsed.diagnostics.is_empty() {
+        doll_types::check(&parsed.program, &file.text)
+    } else {
+        parsed.diagnostics
+    };
+    let code = report(&file, &problems);
+    if problems.is_empty() {
         println!("No problems found in {path}.");
     }
     code

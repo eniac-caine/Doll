@@ -7,8 +7,16 @@ name = "doll-cli"
 version = "0.1.0"
 dependencies = [
  "doll-syntax",
+ "doll-types",
 ]
 
 [[package]]
 name = "doll-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "doll-types"
+version = "0.1.0"
+dependencies = [
+ "doll-syntax",
+]

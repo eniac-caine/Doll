@@ -22,8 +22,9 @@ show "Total:", total;     // Total: 64.77 USD
 ```
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
-> and its 0.1 grammar in [docs/grammar.md](docs/grammar.md). The lexer and parser work
-> (`doll check` reports syntax problems); type checking and running programs come next.
+> and its 0.1 grammar and type rules in [docs/grammar.md](docs/grammar.md) and
+> [docs/types.md](docs/types.md). The lexer, parser and type checker work (`doll check`
+> reports grammar problems and calculations that make no financial sense); running programs comes next.
 > The examples below show how Doll *will* behave.
 
 ---
@@ -525,6 +526,7 @@ cargo run -p doll-cli -- check examples/shop.doll
 | Folder | Contents |
 |---|---|
 | `crates/doll-syntax` | Lexer, parser, syntax tree and plain-English error messages |
+| `crates/doll-types` | Type checker: number kinds, currencies, percentages, formulas |
 | `crates/doll-cli` | The `doll` command |
 | `examples/` | Example Doll programs, checked by the test suite |
 | `docs/` | Design document, grammar and Doll Proposals |

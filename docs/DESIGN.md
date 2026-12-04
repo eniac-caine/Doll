@@ -353,7 +353,7 @@ growth is (1 + 5%) ^ 10;
 | `10 USD + 5` | Is 5 an amount of money? Write `5 USD`. |
 | A plain `8` used as a rate | Did you mean `8%`? |
 | `price as approximate` | Money must stay exact. Use `value of price as approximate`. |
-| `vol + 2.5` where `vol` is approximate | Mixing approximate and decimal must be written: `vol + (2.5 as approximate)` |
+| `vol + rate` where `vol` is approximate and `rate` is decimal | Mixing approximate and decimal must be written: `vol + (rate as approximate)`. Written numbers adapt, so `vol + 2.5` is fine. |
 
 ### Changing currency
 
