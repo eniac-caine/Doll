@@ -1,23 +1,24 @@
 //! Runs Doll programs.
 //!
-//! This is the 0.1 interpreter behind `doll run`. It walks the syntax tree of a program
-//! that has already passed the type checker, so it only checks what can't be known
-//! before running: dividing by zero, a list position past the end, a fraction where a
-//! whole number is needed, and results too large to hold.
+//! This is the interpreter behind `doll run` and the programs `doll build` makes. It
+//! walks the syntax tree of a program that has already passed the type checker, so it
+//! only checks what can't be known before running: dividing by zero, a list position
+//! past the end, a fraction where a whole number is needed, results too large to hold,
+//! and `or stop` on a missing value or a failed formula.
 
 pub mod decimal;
 mod value;
 
 pub use decimal::{ArithError, Dec, Rounding};
-pub use value::{Value, minor_units};
+pub use value::{Record, Value, minor_units};
 
 use doll_syntax::ast::{
-    Aggregate, BinaryOp, Block, Expr, ExprKind, Param, Program, RoundMode, Stmt, StmtKind,
-    TypeKind, UnaryOp,
+    Aggregate, BinaryOp, Block, Expr, ExprKind, Field, Name, Param, Program, RoundMode, Stmt,
+    StmtKind, TypeKind, UnaryOp,
 };
 use doll_syntax::{Diagnostic, Span};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::rc::Rc;
 
@@ -28,15 +29,31 @@ type R<T> = Result<T, Diagnostic>;
 pub fn run(program: &Program, out: &mut dyn Write) -> R<()> {
     let mut interp = Interp {
         formulas: HashMap::new(),
+        records: HashMap::new(),
+        options: HashSet::new(),
         scopes: vec![HashMap::new()],
         out,
     };
     for stmt in &program.statements {
-        if let StmtKind::Formula { name, params, body } = &stmt.kind {
-            interp
-                .formulas
-                .entry(name.text.as_str())
-                .or_insert((params.as_slice(), body));
+        match &stmt.kind {
+            StmtKind::Formula { name, params, body } => {
+                interp
+                    .formulas
+                    .entry(name.text.as_str())
+                    .or_insert((params.as_slice(), body));
+            }
+            StmtKind::Record { name, fields } => {
+                interp
+                    .records
+                    .entry(name.text.as_str())
+                    .or_insert(fields.as_slice());
+            }
+            StmtKind::Choice { options, .. } => {
+                interp
+                    .options
+                    .extend(options.iter().map(|o| o.text.as_str()));
+            }
+            _ => {}
         }
     }
     interp.statements(&program.statements)?;
@@ -46,11 +63,20 @@ pub fn run(program: &Program, out: &mut dyn Write) -> R<()> {
 enum Flow {
     Next,
     Answer(Value),
+    Fail(Rc<str>),
+}
+
+/// A named value, and the decimal places it was declared with.
+struct Slot {
+    value: Value,
+    decimals: Option<u32>,
 }
 
 struct Interp<'p, 'o> {
     formulas: HashMap<&'p str, (&'p [Param], &'p Block)>,
-    scopes: Vec<HashMap<&'p str, Value>>,
+    records: HashMap<&'p str, &'p [Field]>,
+    options: HashSet<&'p str>,
+    scopes: Vec<HashMap<&'p str, Slot>>,
     out: &'o mut dyn Write,
 }
 
@@ -95,6 +121,30 @@ fn finite(x: f64, span: Span) -> R<f64> {
     }
 }
 
+/// Money is never silently inexact: an amount so large that its smallest unit (such as
+/// the cent) would be rounded away stops the program.
+fn exact_money(v: Value, span: Span) -> R<Value> {
+    if let Value::Money(d, c) = &v
+        && !d.keeps_places(minor_units(c))
+    {
+        return Err(problem(
+            format!(
+                "This amount is too large to keep every {} exactly.",
+                unit_name(c)
+            ),
+            span,
+        ));
+    }
+    Ok(v)
+}
+
+fn unit_name(currency: &str) -> &'static str {
+    match minor_units(currency) {
+        0 => "unit",
+        _ => "cent",
+    }
+}
+
 /// Whether an expression is a number written directly, such as `1` or `-0.5`.
 fn is_literal(e: &Expr) -> bool {
     match &e.kind {
@@ -135,10 +185,12 @@ fn adapt(l: Value, r: Value, l_lit: bool, r_lit: bool) -> (Value, Value) {
     }
 }
 
-/// Converts a value to the kind a formula input or changing value expects, when the
-/// type checker allowed the difference.
+/// Converts a value to the kind a formula input, record field or changing value
+/// expects, when the type checker allowed the difference.
 fn coerce(v: Value, to: &TypeKind) -> Value {
     match (v, to) {
+        (Value::Missing, _) => Value::Missing,
+        (v, TypeKind::Maybe(inner)) => coerce(v, &inner.kind),
         (Value::Decimal(d), TypeKind::Whole) if d.to_i64().is_some() => {
             Value::Whole(d.to_i64().unwrap_or(0))
         }
@@ -149,7 +201,7 @@ fn coerce(v: Value, to: &TypeKind) -> Value {
     }
 }
 
-/// The kind of an existing value, for keeping a changing value's kind.
+/// The kind of an existing number, for keeping a changing value's kind.
 fn kind_of(v: &Value) -> Option<TypeKind> {
     match v {
         Value::Decimal(_) => Some(TypeKind::Decimal),
@@ -157,6 +209,34 @@ fn kind_of(v: &Value) -> Option<TypeKind> {
         Value::Approx(_) => Some(TypeKind::Approximate),
         _ => None,
     }
+}
+
+/// Gives a value exactly `places` decimal places, for `with N decimals`. Percentages
+/// count percentage points.
+fn fix(v: Value, places: u32, what: &str, span: Span) -> R<Value> {
+    let too_many = |shown: String| {
+        problem(
+            format!("{what} is declared with {places} decimals, but {shown} has more."),
+            span,
+        )
+        .with_help(format!(
+            "round it first, with `round … to {places} decimals`"
+        ))
+    };
+    Ok(match v {
+        Value::Decimal(d) => {
+            Value::Decimal(d.fixed(places).ok_or_else(|| too_many(d.to_plain(0)))?)
+        }
+        Value::Money(d, c) => match d.fixed(places) {
+            Some(f) => Value::Money(f, c),
+            None => return Err(too_many(format!("{} {c}", d.to_plain(0)))),
+        },
+        Value::Percent(d) => match d.times_100().fixed(places) {
+            Some(f) => Value::Percent(f.div_100()),
+            None => return Err(too_many(format!("{}%", d.times_100().to_plain(0)))),
+        },
+        other => other,
+    })
 }
 
 fn rounding(mode: RoundMode) -> Rounding {
@@ -169,19 +249,28 @@ fn rounding(mode: RoundMode) -> Rounding {
 }
 
 impl<'p> Interp<'p, '_> {
-    // ----- names -----
+    // ===== names =====
 
     fn get(&self, name: &str, span: Span) -> R<Value> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.get(name))
-            .cloned()
-            .ok_or_else(|| internal(span))
+        if let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
+            return Ok(slot.value.clone());
+        }
+        match self.options.get(name) {
+            Some(option) => Ok(Value::Choice(Rc::from(*option))),
+            None => Err(internal(span)),
+        }
     }
 
-    fn define(&mut self, name: &'p str, v: Value) {
-        self.scopes.last_mut().expect("a scope").insert(name, v);
+    fn define(&mut self, name: &'p Name, v: Value, decimals: Option<u32>) -> R<()> {
+        let v = match decimals {
+            Some(n) => fix(v, n, &format!("`{}`", name.text), name.span)?,
+            None => v,
+        };
+        self.scopes
+            .last_mut()
+            .expect("a scope")
+            .insert(&name.text, Slot { value: v, decimals });
+        Ok(())
     }
 
     fn set(&mut self, name: &str, v: Value, span: Span) -> R<()> {
@@ -191,19 +280,24 @@ impl<'p> Interp<'p, '_> {
             .rev()
             .find_map(|s| s.get_mut(name))
             .ok_or_else(|| internal(span))?;
-        *slot = match kind_of(slot) {
+        let v = match kind_of(&slot.value) {
             Some(kind) => coerce(v, &kind),
+            None => v,
+        };
+        slot.value = match slot.decimals {
+            Some(n) => fix(v, n, &format!("`{name}`"), span)?,
             None => v,
         };
         Ok(())
     }
 
-    // ----- statements -----
+    // ===== statements =====
 
     fn statements(&mut self, stmts: &'p [Stmt]) -> R<Flow> {
         for stmt in stmts {
-            if let Flow::Answer(v) = self.stmt(stmt)? {
-                return Ok(Flow::Answer(v));
+            match self.stmt(stmt)? {
+                Flow::Next => {}
+                done => return Ok(done),
             }
         }
         Ok(Flow::Next)
@@ -212,7 +306,13 @@ impl<'p> Interp<'p, '_> {
     fn block(&mut self, block: &'p Block, name: Option<(&'p str, Value)>) -> R<Flow> {
         let mut scope = HashMap::new();
         if let Some((n, v)) = name {
-            scope.insert(n, v);
+            scope.insert(
+                n,
+                Slot {
+                    value: v,
+                    decimals: None,
+                },
+            );
         }
         self.scopes.push(scope);
         let flow = self.statements(&block.statements);
@@ -222,9 +322,18 @@ impl<'p> Interp<'p, '_> {
 
     fn stmt(&mut self, stmt: &'p Stmt) -> R<Flow> {
         match &stmt.kind {
-            StmtKind::Binding { name, value } | StmtKind::Variable { name, value } => {
+            StmtKind::Binding {
+                name,
+                value,
+                decimals,
+            }
+            | StmtKind::Variable {
+                name,
+                value,
+                decimals,
+            } => {
                 let v = self.expr(value)?;
-                self.define(&name.text, v);
+                self.define(name, v, *decimals)?;
             }
             StmtKind::ListBinding { name, items } => {
                 let mut values = items.iter().map(|e| self.expr(e)).collect::<R<Vec<_>>>()?;
@@ -237,11 +346,11 @@ impl<'p> Interp<'p, '_> {
                         .map(|v| coerce(v, &TypeKind::Decimal))
                         .collect();
                 }
-                self.define(&name.text, Value::List(Rc::new(values)));
+                self.define(name, Value::List(Rc::new(values)), None)?;
             }
             StmtKind::Reassign { name, value } => {
                 let v = self.expr(value)?;
-                self.set(&name.text, v, name.span)?;
+                self.set(&name.text, v, value.span)?;
             }
             StmtKind::Add { amount, target } | StmtKind::Subtract { amount, target } => {
                 let op = if matches!(stmt.kind, StmtKind::Add { .. }) {
@@ -252,7 +361,7 @@ impl<'p> Interp<'p, '_> {
                 let current = self.get(&target.text, target.span)?;
                 let v = self.expr(amount)?;
                 let result = self.binary(op, current, v, false, is_literal(amount), stmt.span)?;
-                self.set(&target.text, result, target.span)?;
+                self.set(&target.text, result, amount.span)?;
             }
             StmtKind::If {
                 branches,
@@ -314,8 +423,9 @@ impl<'p> Interp<'p, '_> {
                     ));
                 }
                 for _ in 0..n {
-                    if let Flow::Answer(v) = self.block(body, None)? {
-                        return Ok(Flow::Answer(v));
+                    match self.block(body, None)? {
+                        Flow::Next => {}
+                        done => return Ok(done),
                     }
                 }
             }
@@ -328,8 +438,9 @@ impl<'p> Interp<'p, '_> {
                 let a = self.count(from, "for each … from")?;
                 let b = self.count(to, "for each … to")?;
                 for i in a..=b {
-                    if let Flow::Answer(v) = self.block(body, Some((&var.text, Value::Whole(i))))? {
-                        return Ok(Flow::Answer(v));
+                    match self.block(body, Some((&var.text, Value::Whole(i))))? {
+                        Flow::Next => {}
+                        done => return Ok(done),
                     }
                 }
             }
@@ -338,13 +449,20 @@ impl<'p> Interp<'p, '_> {
                     return Err(internal(list.span));
                 };
                 for item in items.iter() {
-                    if let Flow::Answer(v) = self.block(body, Some((&var.text, item.clone())))? {
-                        return Ok(Flow::Answer(v));
+                    match self.block(body, Some((&var.text, item.clone())))? {
+                        Flow::Next => {}
+                        done => return Ok(done),
                     }
                 }
             }
-            StmtKind::Formula { .. } => {}
+            StmtKind::Formula { .. } | StmtKind::Record { .. } | StmtKind::Choice { .. } => {}
             StmtKind::Answer(value) => return Ok(Flow::Answer(self.expr(value)?)),
+            StmtKind::Fail(reason) => {
+                return match self.expr(reason)? {
+                    Value::Text(t) => Ok(Flow::Fail(t)),
+                    _ => Err(internal(reason.span)),
+                };
+            }
             StmtKind::Show(values) => {
                 let mut line = String::new();
                 for (i, e) in values.iter().enumerate() {
@@ -391,7 +509,7 @@ impl<'p> Interp<'p, '_> {
         }
     }
 
-    // ----- expressions -----
+    // ===== expressions =====
 
     fn expr(&mut self, e: &'p Expr) -> R<Value> {
         let span = e.span;
@@ -449,6 +567,9 @@ impl<'p> Interp<'p, '_> {
                 }
             },
             ExprKind::As { value, ty } => {
+                if let ExprKind::Missing = value.kind {
+                    return Ok(Value::Missing);
+                }
                 let v = self.expr(value)?;
                 self.convert_as(v, &ty.kind, span)?
             }
@@ -481,10 +602,13 @@ impl<'p> Interp<'p, '_> {
                 let v = self.expr(value)?;
                 let r = self.expr(rate)?;
                 match (v, exact(&r)) {
-                    (Value::Money(a, _), Some(rate)) => Value::Money(
-                        a.checked_mul(rate).map_err(|e| arith_error(e, span))?,
-                        Rc::from(currency.as_str()),
-                    ),
+                    (Value::Money(a, _), Some(rate)) => exact_money(
+                        Value::Money(
+                            a.checked_mul(rate).map_err(|e| arith_error(e, span))?,
+                            Rc::from(currency.as_str()),
+                        ),
+                        span,
+                    )?,
                     _ => return Err(internal(span)),
                 }
             }
@@ -520,6 +644,39 @@ impl<'p> Interp<'p, '_> {
                 Value::Money(d, _) => Value::Decimal(d),
                 _ => return Err(internal(span)),
             },
+            ExprKind::Field { value, field } => match self.expr(value)? {
+                Value::Record(r) => r.get(&field.text).cloned().ok_or_else(|| internal(span))?,
+                _ => return Err(internal(span)),
+            },
+            ExprKind::Construct { record, fields } => self.construct(record, fields, span)?,
+            ExprKind::Missing => Value::Missing,
+            ExprKind::IsMissing { value, negated } => {
+                let missing = matches!(self.expr(value)?, Value::Missing);
+                Value::YesNo(missing != *negated)
+            }
+            ExprKind::OrElse { value, fallback } => match self.expr(value)? {
+                Value::Missing | Value::Failed(_) => self.expr(fallback)?,
+                v => v,
+            },
+            ExprKind::OrStop(value) => match self.expr(value)? {
+                Value::Failed(reason) => {
+                    let who = match &value.kind {
+                        ExprKind::Call { callee, .. } => format!("`{}`", callee.text),
+                        _ => "A formula".into(),
+                    };
+                    return Err(problem(format!("{who} failed: {reason}"), span));
+                }
+                Value::Missing => {
+                    return Err(problem(
+                        format!(
+                            "`{}` is missing, so the program stops here.",
+                            expr_text(value)
+                        ),
+                        span,
+                    ));
+                }
+                v => v,
+            },
         })
     }
 
@@ -539,24 +696,62 @@ impl<'p> Interp<'p, '_> {
         }
         let (params, body) = *self.formulas.get(name).ok_or_else(|| internal(span))?;
         let mut scope = HashMap::new();
-        for (param, v) in params.iter().zip(args) {
-            let v = match &param.ty {
-                Some(t) => coerce(v, &t.kind),
-                None => v,
+        for ((param, v), arg) in params.iter().zip(args).zip(exprs) {
+            let (v, decimals) = match &param.ty {
+                Some(t) => {
+                    let v = coerce(v, &t.kind);
+                    let v = match t.decimals {
+                        Some(n) => fix(v, n, &format!("`{}`", param.name.text), arg.span)?,
+                        None => v,
+                    };
+                    (v, t.decimals)
+                }
+                None => (v, None),
             };
-            scope.insert(param.name.text.as_str(), v);
+            scope.insert(param.name.text.as_str(), Slot { value: v, decimals });
         }
         let saved = std::mem::replace(&mut self.scopes, vec![scope]);
         let flow = self.statements(&body.statements);
         self.scopes = saved;
         match flow? {
             Flow::Answer(v) => Ok(v),
+            Flow::Fail(reason) => Ok(Value::Failed(reason)),
             Flow::Next => Err(internal(span)),
         }
     }
 
+    fn construct(&mut self, record: &Name, given: &'p [(Name, Expr)], span: Span) -> R<Value> {
+        let fields = *self
+            .records
+            .get(record.text.as_str())
+            .ok_or_else(|| internal(span))?;
+        let mut values: HashMap<&str, (Value, Span)> = HashMap::new();
+        for (name, value) in given {
+            let v = self.expr(value)?;
+            values.insert(&name.text, (v, value.span));
+        }
+        let mut out = Vec::with_capacity(fields.len());
+        for field in fields {
+            let (v, vspan) = values
+                .remove(field.name.text.as_str())
+                .ok_or_else(|| internal(span))?;
+            let v = coerce(v, &field.ty.kind);
+            let v = match field.ty.decimals {
+                Some(n) => fix(v, n, &format!("`{}`", field.name.text), vspan)?,
+                None => v,
+            };
+            out.push((Rc::from(field.name.text.as_str()), v));
+        }
+        Ok(Value::Record(Rc::new(Record {
+            name: Rc::from(record.text.as_str()),
+            fields: out,
+        })))
+    }
+
     fn convert_as(&self, v: Value, to: &TypeKind, span: Span) -> R<Value> {
         Ok(match (v, to) {
+            (Value::Missing, _) => Value::Missing,
+            (v, TypeKind::Maybe(inner)) => self.convert_as(v, &inner.kind, span)?,
             (Value::Decimal(d), TypeKind::Whole) => Value::Whole(d.to_i64().ok_or_else(|| {
                 problem(
                     format!(
@@ -600,22 +795,21 @@ impl<'p> Interp<'p, '_> {
             ));
         }
         let unit = Dec::from_i64(10i64.pow(minor_units(&currency)));
-        let smallest =
-            amount
-                .checked_mul(unit)
-                .ok()
-                .and_then(|d| d.to_i64())
-                .ok_or_else(|| {
-                    problem(
+        let smallest = amount
+            .checked_mul(unit)
+            .ok()
+            .and_then(|d| d.to_i64())
+            .ok_or_else(|| {
+                problem(
                     format!(
-                        "`split` shares out whole {}, but {} {currency} has a smaller fraction.",
-                        if minor_units(&currency) == 0 { "units" } else { "cents" },
+                        "`split` shares out whole {}s, but {} {currency} has a smaller fraction.",
+                        unit_name(&currency),
                         amount.to_plain(0)
                     ),
                     vspan,
                 )
                 .with_help("round it first, such as `round x to 2 decimals`")
-                })?;
+            })?;
         // Share out the smallest units; the first parts take any that are left over,
         // so the parts always add up to the amount.
         let base = smallest / n;
@@ -636,13 +830,17 @@ impl<'p> Interp<'p, '_> {
             return Ok(Value::Whole(items.len() as i64));
         }
         let Some(first) = items.first().cloned() else {
-            return Err(problem(
-                format!(
-                    "`{} of` needs at least one item, but the list is empty.",
-                    kind.word()
-                ),
-                span,
-            ));
+            return match kind {
+                // An empty list has no largest or smallest item.
+                Aggregate::Largest | Aggregate::Smallest => Ok(Value::Missing),
+                _ => Err(problem(
+                    format!(
+                        "`{} of` needs at least one item, but the list is empty.",
+                        kind.word()
+                    ),
+                    span,
+                )),
+            };
         };
         let mut acc = first;
         for item in &items[1..] {
@@ -673,7 +871,7 @@ impl<'p> Interp<'p, '_> {
         Ok(acc)
     }
 
-    // ----- calculations -----
+    // ===== calculations =====
 
     fn binary(
         &mut self,
@@ -687,7 +885,7 @@ impl<'p> Interp<'p, '_> {
         use Value::*;
         let err = |e| arith_error(e, span);
         let (l, r) = adapt(l, r, l_lit, r_lit);
-        Ok(match (l, r) {
+        let result = match (l, r) {
             (Decimal(a), Decimal(b)) => Decimal(self.decimal_op(op, a, b, span)?),
             (Whole(a), Whole(b)) => match op {
                 BinaryOp::Add => Whole(a.checked_add(b).ok_or_else(|| whole_overflow(span))?),
@@ -751,7 +949,8 @@ impl<'p> Interp<'p, '_> {
                 }
             }
             _ => return Err(internal(span)),
-        })
+        };
+        exact_money(result, span)
     }
 
     fn decimal_op(&self, op: BinaryOp, a: Dec, b: Dec, span: Span) -> R<Dec> {
@@ -763,11 +962,9 @@ impl<'p> Interp<'p, '_> {
             BinaryOp::Divide => a.checked_div(b).map_err(err),
             _ => {
                 let n = b.to_i64().ok_or_else(|| {
-                    problem(
-                        "An exact power must be a whole number in Doll 0.1.",
-                        span,
+                    problem("An exact power must be a whole number in Doll.", span).with_help(
+                        "for a power with a fraction, use approximate numbers: `(x as approximate) ^ 0.5`",
                     )
-                    .with_help("for a power with a fraction, use approximate numbers: `(x as approximate) ^ 0.5`")
                 })?;
                 if a.is_zero() && n < 0 {
                     return Err(arith_error(ArithError::DivideByZero, span));
@@ -786,10 +983,20 @@ impl<'p> Interp<'p, '_> {
             }
             (Whole(a), Whole(b)) => a.cmp(b),
             (Approx(a), Approx(b)) => a.partial_cmp(b).ok_or_else(|| internal(span))?,
-            (Text(a), Text(b)) => a.cmp(b),
+            (Text(a), Text(b)) | (Choice(a), Choice(b)) => a.cmp(b),
             (YesNo(a), YesNo(b)) => a.cmp(b),
             _ => return Err(internal(span)),
         })
+    }
+}
+
+/// A short description of an expression for messages: its name, if it has one.
+fn expr_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Name(n) => n.clone(),
+        ExprKind::Field { value, field } => format!("{}.{}", expr_text(value), field.text),
+        ExprKind::Aggregate { kind, list } => format!("{} of {}", kind.word(), expr_text(list)),
+        _ => "This value".into(),
     }
 }
 

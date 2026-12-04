@@ -1,7 +1,8 @@
-# Doll 0.1 type and run-time rules
+# Doll type and run-time rules (version 0.2)
 
-These are the rules the type checker (`crates/doll-types`) enforces. `doll check` runs
-them once a program parses. The design behind them is in [DESIGN.md](DESIGN.md) §4–10.
+These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
+and `doll build` apply them once a program parses. The design behind them is in
+[DESIGN.md](DESIGN.md) §4–14.
 
 ## 1. Kinds
 
@@ -15,6 +16,9 @@ them once a program parses. The design behind them is in [DESIGN.md](DESIGN.md) 
 | `text` | `"Invoice 1042"` | |
 | `yes_no` | `yes`, `no` | Conditions must be this kind |
 | `list of T` | `are 1 USD, 2 USD` | Every item has the same kind |
+| a record | `Account with id "A-1", balance 10 USD` | Its name is its kind (§10) |
+| a choice | `active` | One of the options of a `choice` (§11) |
+| `T or missing` | `missing as money`, `largest of sales` | A value that might be missing (§12) |
 
 ## 2. Written numbers adapt
 
@@ -104,8 +108,9 @@ Everything else is a problem, including:
 - A formula can use only its inputs, the values it names itself and other formulas.
   Values named outside it must be passed in as inputs.
 - A formula can't `show` anything, and can't use itself, directly or through other formulas.
-- Every way through a formula must end with `answer`, and every answer has the same kind
-  (whole and decimal answers give a `decimal`). Lines after an `answer` are a problem.
+- Every way through a formula must end with `answer` or `fail`, and every answer has the
+  same kind (whole and decimal answers give a `decimal`; `answer missing` makes the answer
+  `… or missing`). Lines after an `answer` or `fail` are a problem.
 - Inputs with a declared kind are checked where the formula is used. All `money` inputs
   of one formula share a currency, and the answer is in that currency.
 - Inputs without a declared kind take the kind of whatever is passed in, and the formula
@@ -114,12 +119,77 @@ Everything else is a problem, including:
 ## 9. `check`
 
 Patterns must be comparable with the value being checked; ranges (`a to b`) need numbers,
-money or percentages. A `check` needs `otherwise` unless its cases cover every value,
-which in 0.1 is only `when yes` and `when no` on a yes/no value.
+money or percentages. A `check` needs `otherwise` unless its cases cover every value:
+every option of a choice, or both `yes` and `no`. A missing option is reported by name:
+"You haven't said what to do when status is `defaulted`." An option handled twice is a
+problem too.
 
-## 10. Running (`doll run`)
+## 10. Records
 
-The interpreter (`crates/doll-run`) runs programs that passed the checks above.
+- `record Name { field as kind; … }` defines a record at the top level. Field kinds can be
+  any kind, including other records, choices, lists and `… or missing`.
+- `Name with field value, …` makes one. **Every field must be given**, each once, in any
+  order. A field declared `… or missing` can be given `missing`.
+- `record.field` reads a field. Records never change; to change a field, make a new record.
+- All money in one record shares a currency, so a `Loan` in USD is a different kind
+  from a `Loan` in EUR. A formula input declared as a record takes any currency, like a
+  `money` input.
+- A record can't contain itself through its fields (it could never be made), except
+  through a list or `… or missing`.
+- Records can't be used in calculations or compared directly; use their fields.
+- `show` writes a record the way it is made: `Account with id "SB-1001", balance 10000.00 USD`.
+
+## 11. Choices
+
+- `choice Name is a, b, c;` defines a choice at the top level. Its options are values that
+  can be used anywhere, so an option's name can't be used for anything else.
+- Options of the same choice can be compared with `==` and `!=`. They have no order.
+- `show` writes the option's name.
+
+## 12. Missing values
+
+- `largest of` and `smallest of` give `… or missing`: an empty list has neither.
+  `missing as T` is a missing value of kind `T`; a bare `missing` is allowed only where
+  the kind is already known (a field or input declared `… or missing`, `answer missing`,
+  or a value that changes with `becomes`).
+- A value that might be missing can be named and shown (it shows `missing`), but using it
+  in a calculation, comparison, condition or phrase is a problem until it is checked.
+- Ways to check it:
+  - `if x is missing { … } otherwise { … }`: in the `otherwise` block, `x` is present.
+  - `if x is not missing { … }`: in the block, `x` is present. `and` carries this on:
+    `if x is not missing and x > 0 { … }`.
+  - `x or else fallback`: `x` if present, otherwise the fallback, which must have the same kind.
+  - `x or stop`: `x` if present, otherwise the program stops and says `x` is missing.
+- `x is missing` on a value that can never be missing, and `x == missing`, are problems.
+- `missing as money` has no currency until it is given one: the first amount it takes
+  with `becomes` fixes it.
+
+## 13. Formulas that can fail
+
+- `fail "reason";` ends a formula without an answer. The reason must be text.
+- Using a formula that can fail is a problem unless `or else` or `or stop` follows
+  straight away: "`monthly_rate` can fail, but nothing here says what to do if it does."
+  `or else` covers both failing and answering `missing`.
+- At run time, `or stop` on a failure ends the program with the formula's reason:
+  "`monthly_rate` failed: A rate can't be negative".
+
+## 14. Fixed decimal places
+
+- `with N decimals` can follow `is` and `starts at` declarations, record fields and
+  formula inputs, for decimal numbers, money and percentages. For percentages, `N` counts
+  places of the percentage: `3.5000% with 4 decimals`.
+- The type checker works out the most decimal places every value can have, and reports a
+  value that might have more than `N`:
+  "`balance` is declared with 2 decimals, but this value may have more."
+  `+` and `-` keep the larger number of places, `*` adds them, and `/` and `^` can give any
+  number, so their results must be rounded first: `round balance * 1.0035 to 2 decimals`.
+- A declared value always has exactly `N` places, and `show` writes all of them:
+  `3.5000%`, `10000.00 USD`. Results of calculations on it are written without extra zeros.
+
+## 15. Running (`doll run` and `doll build`)
+
+The interpreter (`crates/doll-run`) runs programs that passed the checks above. A program
+made by `doll build` uses the same interpreter, so it always gives the same results.
 
 **Arithmetic**
 
@@ -129,6 +199,10 @@ The interpreter (`crates/doll-run`) runs programs that passed the checks above.
 - `whole` uses 64-bit integers; going past ±9223372036854775807 stops the program.
 - `approximate` uses 64-bit binary floating point; a result that is not a number or is
   infinite stops the program.
+- **Money is never silently inexact.** An amount so large that its 34 digits can't reach
+  its currency's smallest unit (an amount over about 10^31 USD) would lose cents, so it
+  stops the program instead. Below that, money keeps up to 34 digits, so dividing never
+  loses a cent before an explicit `round`.
 - An exact power needs a whole-number exponent: `x ^ 0.5` needs `approximate` numbers.
 
 **Rounding**
@@ -160,9 +234,13 @@ fraction must be rounded first.
 | `percent` | `8%`, `0.5%` |
 | `yes_no` | `yes`, `no` |
 | list | Items separated by commas |
+| record | `Account with id "SB-1001", balance 10000.00 USD` |
+| choice | The option's name: `active` |
+| missing | `missing` |
 
 Values in one `show` are separated by a space, and each `show` ends the line.
 
 **Problems that stop a program**: dividing by zero, a list position outside the list, a
 fraction where a whole number is needed (`2.5 as whole`, `repeat 2.5 times`), a result too
-large to hold, and `split` of an amount with a fraction smaller than its currency's unit.
+large to hold, an amount too large to keep every cent, `split` of an amount with a fraction
+smaller than its currency's unit, and `or stop` on a missing value or a failed formula.

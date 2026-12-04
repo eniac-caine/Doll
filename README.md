@@ -5,7 +5,7 @@
 Doll makes exact decimal arithmetic the default and checks currencies and percentages
 when a program compiles. It guarantees memory safety without a garbage collector.
 Its syntax uses plain English keywords, statements end with `;`, and blocks go in `{ }`.
-The compiler is written in Rust and generates native code through LLVM.
+The compiler is written in Rust. Today it runs programs with its own interpreter; native code generation through LLVM arrives in 0.6.
 
 ```doll
 price is 19.99 USD;
@@ -22,10 +22,12 @@ show "Total:", total;     // Total: 64.77 USD
 ```
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
-> and its 0.1 grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Version 0.1 runs: `doll run` executes programs with exact
-> decimal arithmetic, and `doll check` reports problems without running. Features marked
-> for later versions in the [roadmap](#roadmap) are designed but not built yet.
+> and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
+> [docs/types.md](docs/types.md). Versions 0.1 and 0.2 are built: `doll run` executes
+> programs with exact decimal arithmetic, `doll check` reports problems without running, and
+> `doll build` makes a standalone program. Records, choices, `with N decimals`, `missing`
+> and `fail` all work. Features marked for later versions in the [roadmap](#roadmap) are
+> designed but not built yet.
 
 ---
 
@@ -68,7 +70,7 @@ show "Total:", total;     // Total: 64.77 USD
 | Absence and errors | No null (`missing`), no exceptions (`fail`); both must be handled |
 | Termination | Every program terminates: no `while` loops, no recursion |
 | Determinism | The same program gives the same result on every machine |
-| Execution | `doll run` runs a program straight away; `doll build` compiles a native binary through LLVM. Both behave identically. |
+| Execution | `doll run` runs a program straight away; `doll build` makes a standalone program (compiled to native code through LLVM from 0.6). Both behave identically. |
 | Modules | Every file is a module; `shared` exports names; packages with `doll.toml` and a lock file |
 | Maths | Trigonometry, automatic differentiation, integration, equation solving, matrices, convolution, statistics, finance |
 | Source files | `.doll`, UTF-8 |
@@ -536,7 +538,7 @@ cargo run -p doll-cli -- run examples/shop.doll
 
 ```
 doll run   model.doll     # compile and run straight away
-doll build model.doll     # build an optimised native binary
+doll build model.doll     # make a standalone program
 doll check model.doll     # type-check and report problems only
 doll test  model.doll     # run the tests in the file
 ```
@@ -571,12 +573,12 @@ The full specification, including every rule, example and design decision, is in
 
 | Version | Adds |
 |---|---|
-| **0.1** | Lexer, parser and type checker; the three number kinds, money, percent, lists, arithmetic, rounding, `if`, `check`, loops, formulas; `doll run` and `doll check` |
-| 0.2 | Native code through LLVM; records, choices, `with N decimals`, `missing`, `fail` |
+| **0.1** ✓ | Lexer, parser and type checker; the three number kinds, money, percent, lists, arithmetic, rounding, `if`, `check`, loops, formulas; `doll run` and `doll check` |
+| **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs |
 | 0.3 | Modules (`use`, `shared`), dates, tests; `maths` (including trigonometry), `stats`, `random`, `finance` |
 | 0.4 | Derivatives, integrals, `solve`, matrices and vectors, convolution |
 | 0.5 | Packages (`doll.toml`, `doll add`); reading CSV, Excel and database data |
-| 0.6 | Safe parallelism; `realtime` formulas |
+| 0.6 | Native code through LLVM; safe parallelism; `realtime` formulas |
 | 0.7 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 

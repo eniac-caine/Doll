@@ -180,3 +180,136 @@ fn runtime_problems() {
     stops("show 10 ^ 7000;", "too large to hold exactly");
     stops("show 2 ^ 0.5;", "An exact power must be a whole number");
 }
+
+// ----- 0.2 -----
+
+const ACCOUNT: &str = "record Account {
+    id as text;
+    balance as money with 2 decimals;
+    yearly_rate as percent with 4 decimals;
+}
+savings is Account with id \"SB-1001\", balance 10_000 USD, yearly_rate 3.5%;
+";
+
+#[test]
+fn records() {
+    shows(
+        &format!("{ACCOUNT}show savings.balance; show savings.yearly_rate; show savings.id;"),
+        "10000.00 USD\n3.5000%\nSB-1001\n",
+    );
+    shows(
+        &format!("{ACCOUNT}show round savings.balance * savings.yearly_rate / 365 to 2 decimals;"),
+        "0.96 USD\n",
+    );
+    shows(
+        &format!("{ACCOUNT}show savings;"),
+        "Account with id \"SB-1001\", balance 10000.00 USD, yearly_rate 3.5000%\n",
+    );
+    shows(
+        "record Pos { qty as whole; } p is Pos with qty 3; show p.qty + 1;",
+        "4\n",
+    );
+}
+
+#[test]
+fn fixed_decimals_show_every_place() {
+    shows("r is 3.5% with 4 decimals; show r;", "3.5000%\n");
+    shows("x is 2.5 with 3 decimals; show x, x + 1;", "2.500 3.5\n");
+    shows(
+        "b starts at 0 USD with 2 decimals; b becomes b + 125.5 USD; b becomes round b * 1.0035 to 2 decimals; show b;",
+        "125.94 USD\n",
+    );
+}
+
+#[test]
+fn choices() {
+    shows(
+        "choice LoanStatus is active, closed, defaulted;
+        s is defaulted;
+        check s { when active { show \"pay\"; } when closed { show \"done\"; } when defaulted { show \"recover\"; } }
+        show s, s == defaulted, s != closed;",
+        "recover\ndefaulted yes yes\n",
+    );
+}
+
+#[test]
+fn loan_book() {
+    shows(
+        "choice LoanStatus is active, closed, defaulted;
+        record Loan { customer as text; amount as money; status as LoanStatus; }
+        rivera is Loan with customer \"A. Rivera\", amount 50_000 USD, status active;
+        chen is Loan with customer \"B. Chen\", amount 20_000 USD, status defaulted;
+        loans are rivera, chen;
+        at_risk starts at 0 USD;
+        for each loan in loans {
+            check loan.status {
+                when active { show loan.customer, \"is paying\"; }
+                when closed { show loan.customer, \"has finished\"; }
+                when defaulted { add loan.amount to at_risk; }
+            }
+        }
+        show \"Money at risk:\", at_risk;",
+        "A. Rivera is paying\nMoney at risk: 20000.00 USD\n",
+    );
+}
+
+#[test]
+fn missing_values() {
+    let s = "sales are 12_400 EUR, 17_250 EUR, 9_800 EUR;\n";
+    shows(
+        &format!("{s}show largest of sales or else 0 EUR;"),
+        "17250.00 EUR\n",
+    );
+    shows(
+        &format!(
+            "{s}best is smallest of sales; if best is missing {{ show \"none\"; }} otherwise {{ show best; }}"
+        ),
+        "9800.00 EUR\n",
+    );
+    shows(
+        "x starts at missing as money; show x; show x is missing; x becomes 5 USD; show x or else 0 USD, x is not missing;",
+        "missing\nyes\n5.00 USD no\n"
+            .replace("no\n", "yes\n")
+            .as_str(),
+    );
+    shows(
+        "record P { name as text; phone as text or missing; }
+        p is P with name \"A\", phone missing;
+        show p.phone or else \"no phone\"; show p;",
+        "no phone\nP with name \"A\", phone missing\n",
+    );
+    stops(
+        "x is missing as money; y is x or stop;",
+        "`x` is missing, so the program stops here.",
+    );
+}
+
+#[test]
+fn formulas_that_fail() {
+    let f = "formula monthly_rate(yearly as percent) {
+        if yearly < 0% { fail \"A rate can't be negative\"; }
+        answer yearly / 12;
+    }\n";
+    shows(&format!("{f}show monthly_rate(6%) or else 0%;"), "0.5%\n");
+    shows(&format!("{f}show monthly_rate(-6%) or else 0%;"), "0%\n");
+    stops(
+        &format!("{f}r is monthly_rate(-6%) or stop;"),
+        "`monthly_rate` failed: A rate can't be negative",
+    );
+    shows(
+        "formula find(x) { if x > 1 { answer x; } answer missing; } show find(5) or else 0, find(0) or else 0;",
+        "5 0\n",
+    );
+}
+
+#[test]
+fn money_never_silently_loses_a_cent() {
+    stops(
+        "x is 1_000_000_000_000_000_000_000_000_000_000_000 USD; show x + 0.01 USD;",
+        "too large to keep every cent exactly",
+    );
+    shows(
+        "show 100 USD / 3;",
+        "33.33333333333333333333333333333333 USD\n",
+    );
+}

@@ -299,3 +299,221 @@ fn text_and_yes_no() {
     one("x is \"a\" < \"b\";", "Only `==` and `!=` work on texts");
     ok("x is \"a\" == \"b\"; y is yes != no; show x, y;");
 }
+
+// ----- 0.2 -----
+
+const ACCOUNT: &str = "record Account {
+    id as text;
+    balance as money with 2 decimals;
+    yearly_rate as percent with 4 decimals;
+}
+";
+
+#[test]
+fn records() {
+    ok(&format!(
+        "{ACCOUNT}s is Account with id \"SB-1001\", balance 10_000.00 USD, yearly_rate 3.5000%;
+        d is round s.balance * s.yearly_rate / 365 to 2 decimals;
+        t is d + 1 USD;
+        show s, s.id, t;"
+    ));
+    one(
+        &format!("{ACCOUNT}s is Account with id \"A\", balance 5 USD;"),
+        "This `Account` is missing `yearly_rate`: every field must be given.",
+    );
+    one(
+        &format!(
+            "{ACCOUNT}s is Account with id \"A\", balance 5 USD, yearly_rate 3%, colour \"red\";"
+        ),
+        "`Account` has no field called `colour`.",
+    );
+    one(
+        &format!("{ACCOUNT}s is Account with id \"A\", balance 5 USD, yearly_rate 3;"),
+        "`yearly_rate` should be a percentage, but this is a decimal number. | did you mean `3%`?",
+    );
+    one(
+        &format!(
+            "{ACCOUNT}s is Account with id \"A\", balance 5 USD, yearly_rate 3%; x is s.balanc;"
+        ),
+        "`Account` has no field called `balanc`. | did you mean `balance`?",
+    );
+    one(
+        &format!(
+            "{ACCOUNT}s is Account with id \"A\", balance 5 USD, yearly_rate 3%; x is s.balance + 1 EUR;"
+        ),
+        "You can't add USD and EUR.",
+    );
+    one(
+        &format!("{ACCOUNT}x is Acount with id \"A\";"),
+        "There's no record called `Acount`. | did you mean `Account`?",
+    );
+    one(
+        "record Node { next as Node; }",
+        "`Node` contains itself (Node → Node)",
+    );
+    ok("record Node { value as decimal; next as Node or missing; }");
+    one(
+        "record R { a as dollars; }",
+        "`dollars` isn't a kind of value.",
+    );
+}
+
+#[test]
+fn record_money_shares_one_currency() {
+    let r = "record Trade { price as money; fee as money; }\n";
+    ok(&format!(
+        "{r}t is Trade with price 100 USD, fee 1 USD; show t.price + t.fee;"
+    ));
+    one(
+        &format!("{r}t is Trade with price 100 USD, fee 1 EUR;"),
+        "All money in one `Trade` must be in the same currency",
+    );
+    // Records in formulas: the currency follows the record.
+    ok(&format!(
+        "{r}formula cost(t as Trade) {{ answer t.price + t.fee; }}
+        c is cost(Trade with price 100 EUR, fee 2 EUR); show c + 1 EUR;"
+    ));
+}
+
+#[test]
+fn fixed_decimal_places() {
+    ok(
+        "b starts at 0 USD with 2 decimals; b becomes b + 125.50 USD; b becomes round b * 1.0035 to 2 decimals; show b;",
+    );
+    one(
+        "b starts at 0 USD with 2 decimals; b becomes b * 1.0035;",
+        "`b` is declared with 2 decimals, but this value may have more. | round it: `round b * 1.0035 to 2 decimals`",
+    );
+    one(
+        "x is 1.005 USD with 2 decimals;",
+        "`x` is declared with 2 decimals",
+    );
+    ok("r is 3.5000% with 4 decimals; show r;");
+    one("r is 3.50001% with 4 decimals;", "declared with 4 decimals");
+    one(
+        "n is \"a\" with 2 decimals;",
+        "Only decimal numbers, money and percentages",
+    );
+    one(
+        "b starts at 10 USD with 2 decimals; add b / 3 to b;",
+        "declared with 2 decimals",
+    );
+}
+
+#[test]
+fn choices() {
+    let c = "choice LoanStatus is active, closed, defaulted;\n";
+    ok(&format!(
+        "{c}s is active; check s {{ when active {{ show 1; }} when closed {{ show 2; }} when defaulted {{ show 3; }} }}"
+    ));
+    one(
+        &format!("{c}s is active; check s {{ when active {{ show 1; }} }}"),
+        "You haven't said what to do when s is `closed` or `defaulted`. | add `when closed",
+    );
+    ok(&format!(
+        "{c}s is active; check s {{ when active {{ show 1; }} otherwise {{ show 2; }} }}"
+    ));
+    one(
+        &format!(
+            "{c}s is active; check s {{ when active, active {{ show 1; }} otherwise {{ show 2; }} }}"
+        ),
+        "`active` is already handled above.",
+    );
+    ok(&format!("{c}s is active; x is s == closed; show x;"));
+    one(
+        &format!("{c}s is active; x is s < closed;"),
+        "have no order",
+    );
+    one(
+        &format!("{c}active is 5;"),
+        "`active` is already an option of `LoanStatus`.",
+    );
+    one(
+        &format!("{c}choice Other is open, active;"),
+        "`active` is already an option of `LoanStatus`",
+    );
+    one(
+        &format!("{c}x is LoanStatus;"),
+        "`LoanStatus` is a choice: a kind of value, not a value.",
+    );
+}
+
+#[test]
+fn missing_values() {
+    let s = "sales are 12_400 EUR, 15_100 EUR;\n";
+    ok(&format!(
+        "{s}best is largest of sales or else 0 EUR; show best + 1 EUR;"
+    ));
+    one(
+        &format!("{s}best is largest of sales; x is best + 1 EUR;"),
+        "`best` might be missing.",
+    );
+    ok(&format!(
+        "{s}best is largest of sales;
+        if best is missing {{ show \"none\"; }} otherwise {{ show best + 1 EUR; }}"
+    ));
+    ok(&format!(
+        "{s}best is largest of sales;
+        if best is not missing and best > 10 EUR {{ show best * 2; }}"
+    ));
+    ok(&format!("{s}best is largest of sales; show best;"));
+    one("x is missing;", "Say what kind of value is missing.");
+    ok("x starts at missing as money; x becomes 5 USD; x becomes missing; show x;");
+    one(
+        "x is 5; if x is missing { show 1; }",
+        "`x` can never be missing",
+    );
+    one("x is 5; y is x or else 1;", "so `or else` isn't needed");
+    one(
+        "x is missing as money; y is x == missing;",
+        "write `is missing`",
+    );
+    one(
+        "x is missing as money; y is x or else 5 EUR; z is y + 1 USD;",
+        "You can't add EUR and USD.",
+    );
+    ok(
+        "record P { name as text; phone as text or missing; } p is P with name \"A\", phone missing; show p.phone or else \"none\";",
+    );
+}
+
+#[test]
+fn formulas_that_fail() {
+    let f = "formula monthly_rate(yearly as percent) {
+        if yearly < 0% { fail \"A rate can't be negative\"; }
+        answer yearly / 12;
+    }\n";
+    ok(&format!(
+        "{f}r is monthly_rate(6%) or else 0%; s is monthly_rate(5%) or stop; show r, s;"
+    ));
+    one(
+        &format!("{f}r is monthly_rate(6%);"),
+        "`monthly_rate` can fail, but nothing here says what to do if it does. | `or stop`",
+    );
+    one(
+        &format!("{f}r is monthly_rate(6%) or else 5;"),
+        "The fallback should be a percentage",
+    );
+    one(
+        "formula f(x) { fail 5; }",
+        "`fail` needs a reason written as text",
+    );
+    one(
+        "formula f(x) { fail \"no\"; answer 1; }",
+        "This line can never run",
+    );
+    ok(
+        "formula f(x) { if x > 1 { answer x; } otherwise { fail \"too small\"; } } y is f(2) or else 0; show y;",
+    );
+    ok(
+        "formula find(x) { if x > 1 { answer x; } answer missing; } y is find(2); show y or else 0;",
+    );
+}
+
+#[test]
+fn missing_money_takes_its_first_currency() {
+    one(
+        "x starts at missing as money; x becomes 5 USD; x becomes 6 EUR;",
+        "`x` holds an amount in USD that might be missing, so it can't become an amount in EUR.",
+    );
+}

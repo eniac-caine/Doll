@@ -1,6 +1,6 @@
-# Doll grammar: version 0.1
+# Doll grammar: version 0.2
 
-This document defines exactly which programs version 0.1 accepts. It is the reference for
+This document defines exactly which programs version 0.2 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -132,11 +132,15 @@ statement = binding
           | for_each
           | formula
           | answer
+          | fail
+          | record
+          | choice
           | show ;
 
-binding      = NAME "is" expr ";" ;
+binding      = NAME "is" expr [ decimals ] ";" ;
 list_binding = NAME "are" expr { "," expr } ";" ;
-variable     = NAME "starts" "at" expr ";" ;
+variable     = NAME "starts" "at" expr [ decimals ] ";" ;
+decimals     = "with" NUMBER "decimals" ;
 reassign     = NAME "becomes" expr ";" ;
 add          = "add" expr "to" NAME ";" ;
 subtract     = "subtract" expr "from" NAME ";" ;
@@ -151,16 +155,22 @@ repeat   = "repeat" expr "times" block ;
 for_each = "for" "each" NAME ( "from" expr "to" expr | "in" expr ) block ;
 
 formula  = "formula" NAME "(" [ param { "," param } ] ")" block ;
-param    = NAME [ "as" type ] ;
+param    = NAME [ "as" type [ decimals ] ] ;
 answer   = "answer" expr ";" ;
+fail     = "fail" expr ";" ;
+
+record   = "record" NAME "{" field { field } "}" ;
+field    = NAME "as" type [ decimals ] ";" ;
+choice   = "choice" NAME "is" NAME { "," NAME } ";" ;
 
 show     = "show" expr { "," expr } ";" ;
 ```
 
 **Rules checked by the parser**
 
-- `formula` may only appear at the top level of a file, not inside a block.
-- `answer` may only appear inside a formula.
+- `formula`, `record` and `choice` may only appear at the top level of a file, not inside a block.
+- `answer` and `fail` may only appear inside a formula.
+- The `NUMBER` in `with N decimals` is a whole number from 0 to 30.
 - In `check`, the `otherwise` arm must come last.
 - A `list_binding` with a single expression is valid when that expression produces a
   list, as in `shares are split 100 USD into 3;`.
@@ -168,9 +178,14 @@ show     = "show" expr { "," expr } ";" ;
 ## 4. Types
 
 ```
-type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" | "yes_no"
-     | "list" "of" type ;
+type      = base_type [ "or" "missing" ] ;
+base_type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" | "yes_no"
+          | "list" "of" base_type
+          | NAME ;
 ```
+
+A `NAME` here is a record or a choice. Whether it exists is checked by the type checker,
+so records and choices can be used before the line that defines them.
 
 ## 5. Expressions
 
@@ -180,15 +195,16 @@ From lowest to highest:
 
 | Level | Operators | Associativity |
 |---|---|---|
+| 0 | `or else` (followed by a value), `or stop` (postfix) | left |
 | 1 | `or` | left |
 | 2 | `and` | left |
 | 3 | `not` (prefix) | — |
-| 4 | `==` `!=` `<` `>` `<=` `>=` | **none**: `a < b < c` is an error |
+| 4 | `==` `!=` `<` `>` `<=` `>=`, postfix `is missing`, `is not missing` | **none**: `a < b < c` is an error |
 | 5 | `+` `-` | left |
 | 6 | `*` `/` | left |
 | 7 | `-` (prefix) | — |
 | 8 | `^` | **right**: `2 ^ 3 ^ 2` is `2 ^ 9` |
-| 9 | postfix `as type`, call `( … )` | left |
+| 9 | postfix `as type`, `.field`, call `( … )` | left |
 | 10 | primary | — |
 
 Two consequences to note:
@@ -199,26 +215,37 @@ Two consequences to note:
 
 ```
 expr       = or_expr ;
-or_expr    = and_expr { "or" and_expr } ;
+or_expr    = and_expr { "or" and_expr | "or" "else" and_expr | "or" "stop" } ;
 and_expr   = not_expr { "and" not_expr } ;
 not_expr   = "not" not_expr | comparison ;
-comparison = sum [ ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) sum ] ;
+comparison = sum [ ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) sum
+                 | "is" [ "not" ] "missing" ] ;
 sum        = product { ( "+" | "-" ) product } ;
 product    = unary { ( "*" | "/" ) unary } ;
 unary      = "-" unary | power ;
 power      = postfix [ "^" unary ] ;
-postfix    = primary { "as" type | "(" [ expr { "," expr } ] ")" } ;
+postfix    = primary { "as" type | "." NAME } ;
 
 primary    = NUMBER [ CURRENCY ]
            | PERCENT
            | TEXT
            | "yes" | "no"
+           | "missing"
            | NAME
+           | NAME "(" [ expr { "," expr } ] ")"
+           | NAME "with" NAME or_expr { "," NAME or_expr }
            | "(" expr ")"
            | phrase ;
 ```
 
-A call is a `NAME` followed directly by `( … )`.
+- A call is a `NAME` followed directly by `( … )`.
+- A record is made with its name, `with`, and each field followed by its value:
+  `Account with id "SB-1001", balance 10 USD`. `with` starts a record only when a field
+  name follows it; `price with 2 decimals` is a declaration (§3).
+- Inside a record, a comma followed by a name and a value continues the record. To put
+  a new record in a list or `show`, wrap it in brackets: `show (Point with x 1, y 2), z;`.
+- `is` inside a calculation must be followed by `missing` or `not missing`. Anything else
+  is reported with a hint to write `==`.
 
 ### 5.3 Phrase operators
 
@@ -247,8 +274,8 @@ aggregate = "total" | "average" | "largest" | "smallest" | "count" ;
 | `value of price as approximate` | `(value of price) as approximate` |
 | `convert 100 USD to EUR at rate * 1.01` | `(convert 100 USD to EUR at rate) * 1.01`; write `at (rate * 1.01)` if that's meant |
 
-`largest of` and `smallest of` can give `missing`, which version 0.2 introduces. In 0.1,
-using one on an empty list stops the program.
+`largest of` and `smallest of` give a value that might be missing, since an empty
+list has no largest item.
 
 ### 5.4 Reserved for later versions
 
@@ -256,7 +283,6 @@ These forms are reserved and the parser reports "not available until version X":
 
 | Form | Version |
 |---|---|
-| `with N decimals`, `record`, `choice`, `.field`, `missing`, `fail`, `or else`, `or stop` | 0.2 |
 | dates, `use`, `shared`, `test`, `expect` | 0.3 |
 | `derivative of`, `integral of`, `solve`, `matrix` | 0.4 |
 | `realtime` | 0.6 |

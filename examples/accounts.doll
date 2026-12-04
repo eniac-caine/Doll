@@ -1,0 +1,21 @@
+// accounts.doll: a record with COBOL-style fixed decimal places.
+
+record Account {
+    id as text;
+    balance as money with 2 decimals;
+    yearly_rate as percent with 4 decimals;
+}
+
+savings is Account with id "SB-1001", balance 10_000.00 USD, yearly_rate 3.5000%;
+
+daily_interest is round savings.balance * savings.yearly_rate / 365 to 2 decimals;
+
+show savings;
+show "Daily interest:", daily_interest;    // 0.96 USD
+
+// A value declared with 2 decimals can only take values that fit.
+balance starts at savings.balance with 2 decimals;
+repeat 30 times {
+    add daily_interest to balance;
+}
+show "After 30 days:", balance;            // 10028.80 USD

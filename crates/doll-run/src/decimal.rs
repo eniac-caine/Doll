@@ -167,6 +167,9 @@ pub struct Dec {
     neg: bool,
     coef: u128,
     scale: i32,
+    /// Set for values declared `with N decimals`: they are shown with all `scale`
+    /// places, so `3.5000%` stays `3.5000%`. Results of calculations are not fixed.
+    fixed: bool,
 }
 
 impl Dec {
@@ -174,6 +177,7 @@ impl Dec {
         neg: false,
         coef: 0,
         scale: 0,
+        fixed: false,
     };
 
     pub fn from_i64(n: i64) -> Dec {
@@ -181,6 +185,7 @@ impl Dec {
             neg: n < 0,
             coef: n.unsigned_abs() as u128,
             scale: 0,
+            fixed: false,
         }
     }
 
@@ -242,6 +247,7 @@ impl Dec {
                 neg: false,
                 coef: 0,
                 scale: scale.clamp(-6000, 6000) as i32,
+                fixed: false,
             });
         }
         let exponent = coef.ilog10() as i64 - scale;
@@ -255,7 +261,36 @@ impl Dec {
             neg,
             coef,
             scale: scale as i32,
+            fixed: false,
         })
+    }
+
+    /// The same value with exactly `places` decimal places, shown with all of them;
+    /// `None` if it needs more places, or would need more than 34 digits.
+    pub fn fixed(self, places: u32) -> Option<Dec> {
+        let d = self.reduced();
+        let places = places as i32;
+        if d.scale > places {
+            return None;
+        }
+        let coef = d
+            .coef
+            .checked_mul(10u128.checked_pow((places - d.scale) as u32)?)?;
+        if coef >= 10u128.pow(PRECISION) {
+            return None;
+        }
+        Some(Dec {
+            neg: d.neg,
+            coef,
+            scale: places,
+            fixed: true,
+        })
+    }
+
+    /// Whether every digit down to `places` decimal places is kept. Fails only for
+    /// amounts so large that 34 digits can't reach down to the smallest unit.
+    pub fn keeps_places(self, places: u32) -> bool {
+        self.coef < 10u128.pow(PRECISION - 1) || self.scale >= places as i32
     }
 
     pub fn is_zero(self) -> bool {
@@ -451,7 +486,7 @@ impl Dec {
     /// Plain text with no exponent, without trailing zeros but with at least
     /// `min_places` decimal places, such as `64.77` or `0.3333…`.
     pub fn to_plain(self, min_places: u32) -> String {
-        let d = self.reduced();
+        let d = if self.fixed { self } else { self.reduced() };
         let mut digits = d.coef.to_string();
         let mut scale = d.scale;
         if scale < 0 {
@@ -605,6 +640,19 @@ mod tests {
         assert_eq!(show(d("2").pow(-2)), "0.25");
         assert_eq!(show(d("10").pow(0)), "1");
         assert_eq!(d("10").pow(7000).unwrap_err(), ArithError::Overflow);
+    }
+
+    #[test]
+    fn fixed_places() {
+        let x = d("3.5").fixed(4).unwrap();
+        assert_eq!(x.to_plain(0), "3.5000");
+        assert_eq!(x.times_100().to_plain(0), "350.00");
+        assert_eq!(d("10000.0").fixed(2).unwrap().to_plain(2), "10000.00");
+        assert!(d("1.005").fixed(2).is_none());
+        // A calculation on a fixed value isn't fixed.
+        assert_eq!(show(x.checked_add(d("1"))), "4.5");
+        assert!(d("12345678901234567890123456789012.34").keeps_places(2));
+        assert!(!d("1234567890123456789012345678901234").keeps_places(2));
     }
 
     #[test]

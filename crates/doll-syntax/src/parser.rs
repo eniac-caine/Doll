@@ -326,15 +326,14 @@ impl<'a> Parser<'a> {
             T::Keyword(K::For) => self.for_stmt()?,
             T::Keyword(K::Formula) => self.formula_stmt(top_level)?,
             T::Keyword(K::Answer) => self.answer_stmt()?,
+            T::Keyword(K::Fail) => self.fail_stmt()?,
+            T::Keyword(K::Record) => self.record_stmt(top_level)?,
+            T::Keyword(K::Choice) => self.choice_stmt(top_level)?,
             T::Keyword(K::Show) => self.show_stmt()?,
             T::Keyword(K::Add) => self.add_stmt()?,
             T::Keyword(K::Subtract) => self.subtract_stmt()?,
             T::Name => self.name_stmt()?,
 
-            T::Keyword(k @ (K::Record | K::Choice | K::Missing | K::Fail)) => {
-                let span = self.peek().span;
-                return Err(self.not_yet(span, &format!("`{}`", k.as_str()), "0.2"));
-            }
             T::Keyword(k @ (K::Use | K::Shared | K::Test | K::Expect)) => {
                 let span = self.peek().span;
                 return Err(self.not_yet(span, &format!("`{}`", k.as_str()), "0.3"));
@@ -392,8 +391,13 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Is) => {
                 self.advance();
                 let value = self.expr()?;
+                let decimals = self.decimals()?;
                 self.expect_semicolon();
-                Ok(StmtKind::Binding { name, value })
+                Ok(StmtKind::Binding {
+                    name,
+                    value,
+                    decimals,
+                })
             }
             T::Keyword(K::Are) => {
                 self.advance();
@@ -409,12 +413,13 @@ impl<'a> Parser<'a> {
                 self.advance();
                 self.expect_word("at", Some("write `balance starts at 0 USD;`."))?;
                 let value = self.expr()?;
-                if self.at_word("with") {
-                    let span = self.peek().span;
-                    return Err(self.not_yet(span, "`with N decimals`", "0.2"));
-                }
+                let decimals = self.decimals()?;
                 self.expect_semicolon();
-                Ok(StmtKind::Variable { name, value })
+                Ok(StmtKind::Variable {
+                    name,
+                    value,
+                    decimals,
+                })
             }
             T::Keyword(K::Becomes) => {
                 self.advance();
@@ -427,10 +432,10 @@ impl<'a> Parser<'a> {
                 format!("The answer of `{}(…)` isn't used.", name.text),
                 Some("give the answer a name, such as `result is …;`, or `show` it."),
             )),
-            T::Dot => {
-                let span = self.peek().span;
-                Err(self.not_yet(span, "Reading a record field with `.`", "0.2"))
-            }
+            T::Dot => Err(self.error_here(
+                "The fields of a record can't be changed.",
+                Some("make a new record instead, such as `updated is Account with …;`."),
+            )),
             _ => {
                 let found = self.describe_current();
                 Err(self.error_here(
@@ -666,7 +671,8 @@ impl<'a> Parser<'a> {
                 let pname = self.expect_name("an input name")?;
                 let ty = if self.at_kw(K::As) {
                     self.advance();
-                    Some(self.parse_type()?)
+                    let ty = self.parse_type()?;
+                    Some(self.with_decimals(ty)?)
                 } else {
                     None
                 };
@@ -736,9 +742,124 @@ impl<'a> Parser<'a> {
         Ok(StmtKind::Subtract { amount, target })
     }
 
+    fn fail_stmt(&mut self) -> PResult<StmtKind> {
+        let span = self.advance().span;
+        if self.formula_depth == 0 {
+            self.report(
+                span,
+                "`fail` can only be used inside a formula.",
+                Some("a formula fails to say it can't give an answer; whoever uses it decides what happens next."),
+            );
+        }
+        let reason = self.expr()?;
+        self.expect_semicolon();
+        Ok(StmtKind::Fail(reason))
+    }
+
+    fn top_level_only(&mut self, keyword: Span, what: &str, top_level: bool) {
+        if !top_level {
+            self.report(
+                keyword,
+                format!("A {what} can't be defined inside a block."),
+                Some(&format!("move the {what} to the top level of the file.")),
+            );
+        }
+    }
+
+    fn record_stmt(&mut self, top_level: bool) -> PResult<StmtKind> {
+        let keyword = self.advance().span;
+        self.top_level_only(keyword, "record", top_level);
+        let name = self.expect_name("the record's name")?;
+        let help = "write `record Account { id as text; balance as money; }`.";
+        self.expect(T::LBrace, "`{`", Some(help))?;
+        let mut fields = Vec::new();
+        while *self.kind() != T::RBrace {
+            if *self.kind() == T::Eof {
+                return Err(self.error(keyword, "This `record` is never closed with `}`.", None));
+            }
+            let field = self.expect_name("a field name")?;
+            self.expect_kw(K::As, Some("write each field as `name as kind;`."))?;
+            let ty = self.parse_type()?;
+            let ty = self.with_decimals(ty)?;
+            self.expect_semicolon();
+            fields.push(Field { name: field, ty });
+        }
+        self.advance();
+        if fields.is_empty() {
+            self.report(name.span, "A record needs at least one field.", Some(help));
+        }
+        Ok(StmtKind::Record { name, fields })
+    }
+
+    fn choice_stmt(&mut self, top_level: bool) -> PResult<StmtKind> {
+        let keyword = self.advance().span;
+        self.top_level_only(keyword, "choice", top_level);
+        let name = self.expect_name("the choice's name")?;
+        self.expect_kw(
+            K::Is,
+            Some("write `choice LoanStatus is active, closed, defaulted;`."),
+        )?;
+        let mut options = vec![self.expect_name("an option")?];
+        while *self.kind() == T::Comma {
+            self.advance();
+            options.push(self.expect_name("an option")?);
+        }
+        self.expect_semicolon();
+        Ok(StmtKind::Choice { name, options })
+    }
+
+    /// An optional `with N decimals`.
+    fn decimals(&mut self) -> PResult<Option<u32>> {
+        if !self.at_word("with") {
+            return Ok(None);
+        }
+        self.advance();
+        let help = "write `with 2 decimals`.";
+        let t = self.peek().clone();
+        let places = match &t.kind {
+            T::Number(n) if !n.contains('.') => n.parse::<u32>().ok().filter(|p| *p <= 30),
+            _ => {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("Doll expected a number of decimal places here, but found {found}."),
+                    Some(help),
+                ));
+            }
+        };
+        let Some(places) = places else {
+            return Err(self.error_here("A value can have at most 30 decimal places.", None));
+        };
+        self.advance();
+        self.expect_word("decimals", Some(help))?;
+        Ok(Some(places))
+    }
+
+    fn with_decimals(&mut self, mut ty: Type) -> PResult<Type> {
+        if let Some(places) = self.decimals()? {
+            ty.decimals = Some(places);
+            ty.span = self.span_from(ty.span.start);
+        }
+        Ok(ty)
+    }
+
     // ===== types =====
 
     fn parse_type(&mut self) -> PResult<Type> {
+        let base = self.base_type()?;
+        if self.at_kw(K::Or) && *self.nth_kind(1) == T::Keyword(K::Missing) {
+            self.advance();
+            self.advance();
+            let start = base.span.start;
+            return Ok(Type {
+                kind: TypeKind::Maybe(Box::new(base)),
+                decimals: None,
+                span: self.span_from(start),
+            });
+        }
+        Ok(base)
+    }
+
+    fn base_type(&mut self) -> PResult<Type> {
         let t = self.peek().clone();
         let start = t.span.start;
         let word = self.text(&t);
@@ -753,9 +874,10 @@ impl<'a> Parser<'a> {
             (T::Name, "list") => {
                 self.advance();
                 self.expect_kw(K::Of, Some("write `list of money`."))?;
-                let inner = self.parse_type()?;
+                let inner = self.base_type()?;
                 return Ok(Type {
                     kind: TypeKind::List(Box::new(inner)),
+                    decimals: None,
                     span: self.span_from(start),
                 });
             }
@@ -765,16 +887,22 @@ impl<'a> Parser<'a> {
                     Some("the kind for yes/no values is written `yes_no`."),
                 ));
             }
+            // A record or choice; the type checker makes sure it exists.
+            (T::Name, name) => TypeKind::Named(name.to_string()),
             _ => {
                 let found = self.describe_current();
                 return Err(self.error_here(
                     format!("{found} isn't a kind of value."),
-                    Some("the kinds are `decimal`, `whole`, `approximate`, `money`, `percent`, `text`, `yes_no` and `list of …`."),
+                    Some("the kinds are `decimal`, `whole`, `approximate`, `money`, `percent`, `text`, `yes_no`, `list of …` and the names of records and choices."),
                 ));
             }
         };
         self.advance();
-        Ok(Type { kind, span: t.span })
+        Ok(Type {
+            kind,
+            decimals: None,
+            span: t.span,
+        })
     }
 
     // ===== expressions =====
@@ -801,10 +929,32 @@ impl<'a> Parser<'a> {
     fn or_expr(&mut self) -> PResult<Expr> {
         let mut left = self.and_expr()?;
         while self.at_kw(K::Or) {
-            if matches!(self.nth_kind(1), T::Keyword(K::Else | K::Stop)) {
-                let span = Span::new(self.peek().span.start, self.tokens[self.pos + 1].span.end);
-                let what = format!("`{}`", &self.src[span.start..span.end]);
-                return Err(self.not_yet(span, &what, "0.2"));
+            match self.nth_kind(1) {
+                T::Keyword(K::Else) => {
+                    self.advance();
+                    self.advance();
+                    let fallback = self.and_expr()?;
+                    let span = Span::new(left.span.start, fallback.span.end);
+                    left = Expr {
+                        kind: ExprKind::OrElse {
+                            value: Box::new(left),
+                            fallback: Box::new(fallback),
+                        },
+                        span,
+                    };
+                    continue;
+                }
+                T::Keyword(K::Stop) => {
+                    self.advance();
+                    let end = self.advance().span.end;
+                    let span = Span::new(left.span.start, end);
+                    left = Expr {
+                        kind: ExprKind::OrStop(Box::new(left)),
+                        span,
+                    };
+                    continue;
+                }
+                _ => {}
             }
             self.advance();
             let right = self.and_expr()?;
@@ -855,6 +1005,9 @@ impl<'a> Parser<'a> {
 
     fn comparison(&mut self) -> PResult<Expr> {
         let left = self.sum()?;
+        if self.at_kw(K::Is) {
+            return self.is_missing(left);
+        }
         let Some(op) = self.comparison_op() else {
             return Ok(left);
         };
@@ -867,6 +1020,29 @@ impl<'a> Parser<'a> {
             ));
         }
         Ok(Self::binary(left, op, right))
+    }
+
+    /// `value is missing` or `value is not missing`. Any other `is` here is a mistake
+    /// for `==`.
+    fn is_missing(&mut self, value: Expr) -> PResult<Expr> {
+        let negated = *self.nth_kind(1) == T::Keyword(K::Not);
+        let missing_at = if negated { 2 } else { 1 };
+        if *self.nth_kind(missing_at) != T::Keyword(K::Missing) {
+            return Err(self.error_here(
+                "`is` names a value; it doesn't compare.",
+                Some("to compare, write `==`, such as `if total == 50 USD { … }`."),
+            ));
+        }
+        for _ in 0..=missing_at {
+            self.advance();
+        }
+        Ok(Expr {
+            span: self.span_from(value.span.start),
+            kind: ExprKind::IsMissing {
+                value: Box::new(value),
+                negated,
+            },
+        })
     }
 
     fn sum(&mut self) -> PResult<Expr> {
@@ -942,8 +1118,15 @@ impl<'a> Parser<'a> {
                     },
                 };
             } else if *self.kind() == T::Dot {
-                let span = self.peek().span;
-                return Err(self.not_yet(span, "Reading a record field with `.`", "0.2"));
+                self.advance();
+                let field = self.expect_name("a field name after `.`")?;
+                e = Expr {
+                    span: Span::new(e.span.start, field.span.end),
+                    kind: ExprKind::Field {
+                        value: Box::new(e),
+                        field,
+                    },
+                };
             } else {
                 return Ok(e);
             }
@@ -1003,7 +1186,10 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Round) => self.round_phrase()?,
             T::Keyword(K::Convert) => self.convert_phrase()?,
             T::Keyword(K::Split) => self.split_phrase()?,
-            T::Keyword(K::Missing) => return Err(self.not_yet(t.span, "`missing`", "0.2")),
+            T::Keyword(K::Missing) => {
+                self.advance();
+                ExprKind::Missing
+            }
             T::Date => return Err(self.not_yet(t.span, "A date", "0.3")),
             T::Currency => {
                 let code = self.text(&t);
@@ -1056,7 +1242,10 @@ impl<'a> Parser<'a> {
                 let inner = self.primary()?;
                 return Ok(ExprKind::ValueOf(Box::new(inner)));
             }
-            if matches!(word, "derivative" | "gradient" | "integral") {
+            if matches!(
+                word,
+                "derivative" | "gradient" | "integral" | "transpose" | "determinant" | "inverse"
+            ) {
                 return Err(self.not_yet(t.span, &format!("`{word} of`"), "0.4"));
             }
             if word != "item" && self.item_index == 0 {
@@ -1074,6 +1263,9 @@ impl<'a> Parser<'a> {
         }
         if word == "matrix" && *self.nth_kind(1) == T::LBrace {
             return Err(self.not_yet(t.span, "`matrix`", "0.4"));
+        }
+        if matches!(word, "solve" | "minimise" | "maximise") && starts_value(self.nth_kind(1)) {
+            return Err(self.not_yet(t.span, &format!("`{word}`"), "0.4"));
         }
 
         if word == "item" && matches!(self.nth_kind(1), T::Number(_) | T::Name | T::LParen) {
@@ -1115,6 +1307,30 @@ impl<'a> Parser<'a> {
                 Some("separate inputs with commas and close them with `)`."),
             )?;
             return Ok(ExprKind::Call { callee: name, args });
+        }
+
+        // `Account with id "A-1", balance 10 USD`: `with` followed by a field name.
+        if self.at_word("with") && *self.nth_kind(1) == T::Name {
+            self.advance();
+            let mut fields = Vec::new();
+            loop {
+                let field = self.expect_name("a field name")?;
+                let value = self.or_expr()?;
+                fields.push((field, value));
+                // A comma continues the record only if a field name and its value follow.
+                if *self.kind() == T::Comma
+                    && *self.nth_kind(1) == T::Name
+                    && starts_value(self.nth_kind(2))
+                {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            return Ok(ExprKind::Construct {
+                record: name,
+                fields,
+            });
         }
 
         Ok(ExprKind::Name(name.text))
@@ -1192,6 +1408,20 @@ impl<'a> Parser<'a> {
             parts: Box::new(parts),
         })
     }
+}
+
+/// Whether a token can begin a value.
+fn starts_value(kind: &T) -> bool {
+    matches!(
+        kind,
+        T::Number(_)
+            | T::Percent(_)
+            | T::Text(_)
+            | T::Name
+            | T::LParen
+            | T::Minus
+            | T::Keyword(K::Yes | K::No | K::Missing | K::Not | K::Round | K::Convert | K::Split)
+    )
 }
 
 #[cfg(test)]
@@ -1530,30 +1760,74 @@ mod tests {
             vec!["A `when` can't come after `otherwise`."]
         );
         assert_eq!(problems("f(1);"), vec!["The answer of `f(…)` isn't used."]);
+        assert_eq!(problems("x is 1 as 5;"), vec!["`5` isn't a kind of value."]);
         assert_eq!(
-            problems("x is 1 as dollars;"),
-            vec!["`dollars` isn't a kind of value."]
+            problems("if total is 50 USD { show 1; }"),
+            vec!["`is` names a value; it doesn't compare."]
+        );
+        assert_eq!(
+            problems("fail \"no\";"),
+            vec!["`fail` can only be used inside a formula."]
+        );
+        assert_eq!(
+            problems("if a { record R { x as text; } }"),
+            vec!["A record can't be defined inside a block."]
+        );
+        assert_eq!(
+            problems("s.balance becomes 5 USD;"),
+            vec!["The fields of a record can't be changed."]
         );
     }
 
     #[test]
+    fn records_and_choices() {
+        let p = ok("record Account {\n\
+                      id as text;\n\
+                      balance as money with 2 decimals;\n\
+                      phone as text or missing;\n\
+                    }\n\
+                    choice LoanStatus is active, closed, defaulted;");
+        match &p.statements[0].kind {
+            StmtKind::Record { name, fields } => {
+                assert_eq!(name.text, "Account");
+                assert_eq!(fields.len(), 3);
+                assert_eq!(fields[1].ty.decimals, Some(2));
+                assert_eq!(fields[2].ty.to_text(), "text or missing");
+            }
+            other => panic!("{other:?}"),
+        }
+        match &p.statements[1].kind {
+            StmtKind::Choice { options, .. } => assert_eq!(options.len(), 3),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            expr("Account with id \"A-1\", balance 10 USD"),
+            "(new Account (id \"A-1\") (balance 10 USD))"
+        );
+        assert_eq!(expr("loan.status"), "(. loan status)");
+        assert_eq!(expr("a.b.c * 2"), "(* (. (. a b) c) 2)");
+        assert_eq!(expr("price with 2 decimals"), "price");
+    }
+
+    #[test]
+    fn missing_and_failure() {
+        assert_eq!(
+            expr("largest of s or else 0 EUR"),
+            "(or-else (largest s) 0 EUR)"
+        );
+        assert_eq!(expr("rate(x) or stop"), "(or-stop (call rate x))");
+        assert_eq!(expr("best is missing"), "(missing? best)");
+        assert_eq!(
+            expr("a is not missing and a > 1"),
+            "(and (present a) (> a 1))"
+        );
+        assert_eq!(expr("missing as money"), "(as missing money)");
+        let p = ok("formula f(x as percent) { if x < 0% { fail \"negative\"; } answer x; }");
+        assert_eq!(p.statements.len(), 1);
+    }
+
+    #[test]
     fn later_features_say_when_they_arrive() {
-        assert_eq!(
-            problems("record Loan { }"),
-            vec!["`record` isn't available yet: it arrives in Doll 0.2."]
-        );
-        assert_eq!(
-            problems("x is largest of s or else 0;"),
-            vec!["`or else` isn't available yet: it arrives in Doll 0.2."]
-        );
-        assert_eq!(
-            problems("x is a.b;"),
-            vec!["Reading a record field with `.` isn't available yet: it arrives in Doll 0.2."]
-        );
-        assert_eq!(
-            problems("b starts at 0 USD with 2 decimals;"),
-            vec!["`with N decimals` isn't available yet: it arrives in Doll 0.2."]
-        );
         assert_eq!(
             problems("d is 2026-12-03;"),
             vec!["A date isn't available yet: it arrives in Doll 0.3."]
@@ -1566,6 +1840,16 @@ mod tests {
             problems("s is derivative of x ^ 2 by x at 1;"),
             vec!["`derivative of` isn't available yet: it arrives in Doll 0.4."]
         );
+        assert_eq!(
+            problems("r is solve npv(r, flows) == 0 USD by r between -99% and 100% or stop;"),
+            vec!["`solve` isn't available yet: it arrives in Doll 0.4."]
+        );
+        assert_eq!(
+            problems("d is determinant of a;"),
+            vec!["`determinant of` isn't available yet: it arrives in Doll 0.4."]
+        );
+        // `solve` is still an ordinary name elsewhere.
+        assert!(problems("solve is 5; x is solve + 1;").is_empty());
     }
 
     #[test]

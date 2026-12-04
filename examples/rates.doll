@@ -1,0 +1,14 @@
+// rates.doll: a formula that can fail, and two ways to handle it.
+
+formula monthly_rate(yearly as percent) {
+    if yearly < 0% {
+        fail "A rate can't be negative";
+    }
+    answer yearly / 12;
+}
+
+show "6% a year is", monthly_rate(6%) or else 0%, "a month";    // 0.5%
+show "-2% a year falls back to", monthly_rate(-2%) or else 0%;  // 0%
+
+r is monthly_rate(4.8%) or stop;
+show "4.8% a year is", r, "a month";                            // 0.4%

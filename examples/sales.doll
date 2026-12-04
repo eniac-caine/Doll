@@ -1,0 +1,21 @@
+// sales.doll: a monthly sales report, with a value that might be missing.
+
+sales are 12_400 EUR, 15_100 EUR, 9_800 EUR, 17_250 EUR;
+target is 12_000 EUR;
+
+show "Total sales:", total of sales;                  // 54550.00 EUR
+show "Average month:", average of sales;              // 13637.50 EUR
+show "Best month:", largest of sales or else 0 EUR;   // 17250.00 EUR
+
+worst is smallest of sales;
+if worst is missing {
+    show "No sales yet";
+} otherwise {
+    show "Shortfall in the worst month:", target - worst;    // 2200.00 EUR
+}
+
+for each month_sales in sales {
+    if month_sales < target {
+        show "Below target:", month_sales;            // 9800.00 EUR
+    }
+}

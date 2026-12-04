@@ -28,12 +28,20 @@ pub struct Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
-    /// `name is value;`
-    Binding { name: Name, value: Expr },
+    /// `name is value [with N decimals];`
+    Binding {
+        name: Name,
+        value: Expr,
+        decimals: Option<u32>,
+    },
     /// `name are a, b, c;`
     ListBinding { name: Name, items: Vec<Expr> },
-    /// `name starts at value;`
-    Variable { name: Name, value: Expr },
+    /// `name starts at value [with N decimals];`
+    Variable {
+        name: Name,
+        value: Expr,
+        decimals: Option<u32>,
+    },
     /// `name becomes value;`
     Reassign { name: Name, value: Expr },
     /// `add amount to name;`
@@ -68,8 +76,14 @@ pub enum StmtKind {
         params: Vec<Param>,
         body: Block,
     },
+    /// `record Name { field as kind; … }`
+    Record { name: Name, fields: Vec<Field> },
+    /// `choice Name is a, b, c;`
+    Choice { name: Name, options: Vec<Name> },
     /// `answer value;`
     Answer(Expr),
+    /// `fail "reason";`
+    Fail(Expr),
     /// `show a, b;`
     Show(Vec<Expr>),
 }
@@ -87,6 +101,13 @@ pub struct Pattern {
     pub high: Option<Expr>,
 }
 
+/// A field of a record: `balance as money with 2 decimals;`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub name: Name,
+    pub ty: Type,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
     pub name: Name,
@@ -96,6 +117,8 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Type {
     pub kind: TypeKind,
+    /// `with N decimals`, allowed on record fields and formula inputs.
+    pub decimals: Option<u32>,
     pub span: Span,
 }
 
@@ -109,6 +132,10 @@ pub enum TypeKind {
     Text,
     YesNo,
     List(Box<Type>),
+    /// A record or choice, by name.
+    Named(String),
+    /// `kind or missing`
+    Maybe(Box<Type>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +206,30 @@ pub enum ExprKind {
     },
     /// `value of money`
     ValueOf(Box<Expr>),
+    /// `record.field`
+    Field {
+        value: Box<Expr>,
+        field: Name,
+    },
+    /// `Account with id "A-1", balance 10 USD`
+    Construct {
+        record: Name,
+        fields: Vec<(Name, Expr)>,
+    },
+    /// `missing`
+    Missing,
+    /// `value is missing`, or `value is not missing` when `negated`.
+    IsMissing {
+        value: Box<Expr>,
+        negated: bool,
+    },
+    /// `value or else fallback`
+    OrElse {
+        value: Box<Expr>,
+        fallback: Box<Expr>,
+    },
+    /// `value or stop`
+    OrStop(Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +330,8 @@ impl Type {
             TypeKind::Text => "text".into(),
             TypeKind::YesNo => "yes_no".into(),
             TypeKind::List(inner) => format!("list of {}", inner.to_text()),
+            TypeKind::Named(n) => n.clone(),
+            TypeKind::Maybe(inner) => format!("{} or missing", inner.to_text()),
         }
     }
 }
@@ -345,6 +398,25 @@ impl Expr {
                 format!("({} {})", kind.word(), list.to_sexpr())
             }
             ExprKind::ValueOf(e) => format!("(value {})", e.to_sexpr()),
+            ExprKind::Field { value, field } => format!("(. {} {})", value.to_sexpr(), field.text),
+            ExprKind::Construct { record, fields } => {
+                let mut s = format!("(new {}", record.text);
+                for (name, value) in fields {
+                    let _ = write!(s, " ({} {})", name.text, value.to_sexpr());
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::Missing => "missing".into(),
+            ExprKind::IsMissing { value, negated } => format!(
+                "({} {})",
+                if *negated { "present" } else { "missing?" },
+                value.to_sexpr()
+            ),
+            ExprKind::OrElse { value, fallback } => {
+                format!("(or-else {} {})", value.to_sexpr(), fallback.to_sexpr())
+            }
+            ExprKind::OrStop(value) => format!("(or-stop {})", value.to_sexpr()),
         }
     }
 }

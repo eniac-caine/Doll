@@ -1,8 +1,11 @@
 //! The `doll` command.
 
+mod bundle;
+
 use doll_syntax::ast::Program;
 use doll_syntax::{Diagnostic, SourceFile, TokenKind, lex, parse};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -11,12 +14,24 @@ Usage: doll <command> <file.doll>
 Commands:
   run      Run a program
   check    Look for problems without running
+  build    Make a standalone program that runs without Doll installed
+           (add `--output <path>` to choose where it goes)
   tokens   Show how Doll splits a file into tokens
   help     Show this message
   version  Show the Doll version
 ";
 
 fn main() -> ExitCode {
+    // A program made by `doll build` carries its source; run that instead of the command.
+    match bundle::embedded() {
+        Ok(Some((name, source))) => return run_source(SourceFile::new(name, source)),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("This program is damaged and can't start: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
@@ -39,10 +54,17 @@ fn main() -> ExitCode {
             Some(path) => run(path),
             None => usage_error("`doll run` needs a file, such as `doll run shop.doll`."),
         },
-        Some(cmd @ ("build" | "test")) => {
-            eprintln!(
-                "`doll {cmd}` isn't available yet: it arrives in a later version. Use `doll run` for now."
-            );
+        Some("build") => match &args[1..] {
+            [path] => build(path, None),
+            [path, flag, out] if flag == "--output" || flag == "-o" => build(path, Some(out)),
+            [_, flag] if flag == "--output" || flag == "-o" => {
+                usage_error("`--output` needs a path, such as `--output shop.exe`.")
+            }
+            [_, other, ..] => usage_error(&format!("`{other}` isn't an option of `doll build`.")),
+            [] => usage_error("`doll build` needs a file, such as `doll build shop.doll`."),
+        },
+        Some("test") => {
+            eprintln!("`doll test` isn't available yet: tests arrive in Doll 0.3.");
             ExitCode::FAILURE
         }
         Some(other) => usage_error(&format!("`{other}` isn't a doll command.")),
@@ -110,24 +132,71 @@ fn check(path: &str) -> ExitCode {
 }
 
 fn run(path: &str) -> ExitCode {
-    let file = match read_source(path) {
-        Ok(f) => f,
-        Err(code) => return code,
-    };
+    match read_source(path) {
+        Ok(file) => run_source(file),
+        Err(code) => code,
+    }
+}
+
+fn run_source(file: SourceFile) -> ExitCode {
     let (program, problems) = check_source(&file);
     if !problems.is_empty() {
         return report(&file, &problems);
     }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    match doll_run::run(&program, &mut out) {
+    let result = doll_run::run(&program, &mut out);
+    let _ = out.flush();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
-            let _ = out.flush();
             eprintln!("{}", problem.render(&file));
             ExitCode::FAILURE
         }
     }
+}
+
+fn build(path: &str, output: Option<&String>) -> ExitCode {
+    let file = match read_source(path) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
+    let (_, problems) = check_source(&file);
+    if !problems.is_empty() {
+        let code = report(&file, &problems);
+        eprintln!("Nothing was built.");
+        return code;
+    }
+    let target = match output {
+        Some(out) => PathBuf::from(out),
+        None => default_output(Path::new(path)),
+    };
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    match bundle::write(&target, &name, &file.text) {
+        Ok(()) => {
+            println!(
+                "Built {}. It runs on its own: Doll doesn't need to be installed.",
+                target.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Can't build {}: {e}", target.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `shop.doll` becomes `shop.exe` on Windows and `shop` elsewhere, next to the source.
+fn default_output(source: &Path) -> PathBuf {
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "program".into());
+    source.with_file_name(format!("{stem}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// Prints problems in plain English. Returns success only if there were none.

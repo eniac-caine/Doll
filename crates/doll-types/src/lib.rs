@@ -1,21 +1,35 @@
 //! The Doll type checker.
 //!
 //! It works out the kind of every value (`decimal`, `whole`, `approximate`, money in a
-//! currency, percent, text, yes/no or a list) and reports calculations that make no
-//! financial sense, such as adding USD to EUR. The rules are in `docs/types.md`.
+//! currency, percent, text, yes/no, lists, records, choices and values that might be
+//! missing) and reports calculations that make no financial sense, such as adding USD to
+//! EUR. The rules are in `docs/types.md`.
 
 mod ty;
 
 pub use ty::{Currency, Ty};
 
 use doll_syntax::ast::{
-    Aggregate, BinaryOp, Block, Expr, ExprKind, Name, Param, Program, Stmt, StmtKind, UnaryOp,
+    Aggregate, BinaryOp, Block, Expr, ExprKind, Field, Name, Param, Program, Stmt, StmtKind, Type,
+    TypeKind, UnaryOp, WhenArm,
 };
 use doll_syntax::{Diagnostic, Span};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Formulas every program can use without defining them.
 const BUILTINS: &[&str] = &["quotient", "remainder"];
+
+/// Words that name the built-in kinds.
+const KIND_WORDS: &[&str] = &[
+    "decimal",
+    "whole",
+    "approximate",
+    "money",
+    "percent",
+    "text",
+    "yes_no",
+    "list",
+];
 
 /// Checks a parsed program and returns its problems, sorted by position.
 ///
@@ -27,6 +41,9 @@ pub fn check(program: &Program, source: &str) -> Vec<Diagnostic> {
         diagnostics: Vec::new(),
         seen: HashSet::new(),
         formulas: HashMap::new(),
+        records: HashMap::new(),
+        choices: HashMap::new(),
+        options: HashMap::new(),
         top_names: HashMap::new(),
         scopes: vec![HashMap::new()],
         formula: None,
@@ -56,15 +73,53 @@ enum Lit {
 struct Val {
     ty: Ty,
     lit: Lit,
+    /// The most decimal places the value can have, if known. Percentages count the
+    /// places of the fraction: `3.5%` is `0.035`, so 3 places.
+    places: Option<u32>,
 }
 
 impl Val {
     fn of(ty: Ty) -> Val {
-        Val { ty, lit: Lit::No }
+        Val {
+            ty,
+            lit: Lit::No,
+            places: None,
+        }
+    }
+
+    fn exact(ty: Ty, places: Option<u32>) -> Val {
+        Val {
+            ty,
+            lit: Lit::No,
+            places,
+        }
     }
 
     fn unknown() -> Val {
         Val::of(Ty::Unknown)
+    }
+}
+
+fn max_places(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    Some(a?.max(b?))
+}
+
+fn sum_places(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    a?.checked_add(b?)
+}
+
+/// The decimal places in a written number, such as 2 for `19.99`.
+fn written_places(n: &str) -> u32 {
+    n.split_once('.').map_or(0, |(_, f)| f.len() as u32)
+}
+
+/// The places of the stored value for `with N decimals`: a percentage's places count
+/// percentage points, so its fraction has two more.
+fn stored_places(ty: &Ty, decimals: u32) -> u32 {
+    match ty {
+        Ty::Percent => decimals + 2,
+        Ty::Maybe(inner) => stored_places(inner, decimals),
+        _ => decimals,
     }
 }
 
@@ -87,6 +142,9 @@ struct Binding {
     ty: Ty,
     kind: NameKind,
     span: Span,
+    /// `with N decimals`, if declared.
+    decimals: Option<u32>,
+    places: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -96,10 +154,35 @@ struct FormulaDef<'p> {
     body: &'p Block,
 }
 
+#[derive(Debug, Clone)]
+struct FieldDef {
+    name: String,
+    /// With `Currency::Input` for its money.
+    ty: Ty,
+    decimals: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+struct RecordDef {
+    span: Span,
+    fields: Vec<FieldDef>,
+    has_money: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Answer {
+    ty: Ty,
+    places: Option<u32>,
+    can_fail: bool,
+}
+
 struct FormulaCtx {
     name: String,
-    answers: Vec<(Ty, Span)>,
+    answers: Vec<(Ty, Option<u32>, Span)>,
+    can_fail: bool,
 }
+
+type RecordAsts<'p> = Vec<(&'p Name, &'p Vec<Field>)>;
 
 struct Checker<'p> {
     src: &'p str,
@@ -108,21 +191,26 @@ struct Checker<'p> {
     /// called, and each problem should be reported only once.
     seen: HashSet<(usize, usize, String)>,
     formulas: HashMap<&'p str, FormulaDef<'p>>,
+    records: HashMap<String, RecordDef>,
+    /// Each choice, where it is defined, and its options in order.
+    choices: HashMap<String, (Span, Vec<String>)>,
+    /// Each option and the choice it belongs to.
+    options: HashMap<String, String>,
     /// Every name given a value at the top level, and where.
     top_names: HashMap<&'p str, Span>,
     scopes: Vec<HashMap<String, Binding>>,
     /// The formula being checked, if any.
     formula: Option<FormulaCtx>,
-    /// Formulas being worked out, innermost last; used to find formulas that call themselves.
+    /// Formulas being worked out, innermost last; used to find formulas that use themselves.
     stack: Vec<String>,
-    /// The answer kind of each formula for each combination of input kinds.
-    cache: HashMap<(String, Vec<Ty>), Ty>,
+    /// The answer of each formula for each combination of input kinds.
+    cache: HashMap<(String, Vec<Ty>), Answer>,
     /// Formulas that use each other in a circle, already reported.
     cycles: HashSet<Vec<String>>,
 }
 
 impl<'p> Checker<'p> {
-    // ----- reporting -----
+    // ===== reporting =====
 
     fn error(&mut self, d: Diagnostic) {
         if self
@@ -133,6 +221,14 @@ impl<'p> Checker<'p> {
         }
     }
 
+    fn problem(&mut self, message: impl Into<String>, span: Span) {
+        self.error(Diagnostic::new(message, span));
+    }
+
+    fn problem_help(&mut self, message: impl Into<String>, span: Span, help: impl Into<String>) {
+        self.error(Diagnostic::new(message, span).with_help(help));
+    }
+
     fn text(&self, span: Span) -> &'p str {
         self.src.get(span.start..span.end).unwrap_or("")
     }
@@ -141,31 +237,132 @@ impl<'p> Checker<'p> {
         self.src[..offset.min(self.src.len())].matches('\n').count() + 1
     }
 
-    // ----- names -----
+    // ===== definitions =====
 
     fn collect(&mut self, program: &'p Program) {
+        // Records and choices first, so every kind can be resolved.
+        let mut record_asts: RecordAsts<'p> = Vec::new();
+        for stmt in &program.statements {
+            match &stmt.kind {
+                StmtKind::Record { name, fields } if self.type_name_is_free(name) => {
+                    self.records.insert(
+                        name.text.clone(),
+                        RecordDef {
+                            span: name.span,
+                            fields: Vec::new(),
+                            has_money: false,
+                        },
+                    );
+                    record_asts.push((name, fields));
+                }
+                StmtKind::Choice { name, options } => {
+                    if !self.type_name_is_free(name) {
+                        continue;
+                    }
+                    let mut list = Vec::new();
+                    for option in options {
+                        if let Some(other) = self.options.get(&option.text).cloned() {
+                            let message = if other == name.text {
+                                format!("`{}` is already an option of `{other}`.", option.text)
+                            } else {
+                                format!(
+                                    "`{}` is already an option of `{other}`, so it can't also be an option of `{}`.",
+                                    option.text, name.text
+                                )
+                            };
+                            self.problem_help(
+                                message,
+                                option.span,
+                                "give each option its own name",
+                            );
+                            continue;
+                        }
+                        self.options.insert(option.text.clone(), name.text.clone());
+                        list.push(option.text.clone());
+                    }
+                    self.choices.insert(name.text.clone(), (name.span, list));
+                }
+                _ => {}
+            }
+        }
+
+        // Which records hold money, directly or through other records.
+        for (name, _) in &record_asts {
+            let mut visiting = HashSet::new();
+            let money = record_has_money(&name.text, &record_asts, &mut visiting);
+            if let Some(def) = self.records.get_mut(&name.text) {
+                def.has_money = money;
+            }
+        }
+
+        // Fields.
+        for (name, fields) in &record_asts {
+            let mut seen = HashSet::new();
+            let mut defs = Vec::new();
+            for field in fields.iter() {
+                if !seen.insert(field.name.text.as_str()) {
+                    self.problem(
+                        format!(
+                            "`{}` already has a field called `{}`.",
+                            name.text, field.name.text
+                        ),
+                        field.name.span,
+                    );
+                    continue;
+                }
+                let ty = self.resolve(&field.ty, &Currency::Input);
+                self.check_decimals_kind(&ty, &field.ty);
+                defs.push(FieldDef {
+                    name: field.name.text.clone(),
+                    ty,
+                    decimals: field.ty.decimals,
+                });
+            }
+            if let Some(def) = self.records.get_mut(&name.text) {
+                def.fields = defs;
+            }
+        }
+
+        // A record can't contain itself, or no record of it could ever be made.
+        for (name, _) in &record_asts {
+            let mut path = vec![name.text.clone()];
+            if self.contains_itself(&name.text, &mut path) {
+                let chain = path.join(" → ");
+                self.problem_help(
+                    format!(
+                        "`{}` contains itself ({chain}), so no `{}` could ever be made.",
+                        name.text, name.text
+                    ),
+                    name.span,
+                    "make the field `… or missing`, or a list",
+                );
+            }
+        }
+
         for stmt in &program.statements {
             match &stmt.kind {
                 StmtKind::Formula { name, params, body } => {
                     if BUILTINS.contains(&name.text.as_str()) {
-                        self.error(
-                            Diagnostic::new(
-                                format!("`{}` is already a built-in formula.", name.text),
-                                name.span,
-                            )
-                            .with_help("choose a different name"),
+                        self.problem_help(
+                            format!("`{}` is already a built-in formula.", name.text),
+                            name.span,
+                            "choose a different name",
+                        );
+                    } else if let Some(choice) = self.options.get(&name.text).cloned() {
+                        self.problem_help(
+                            format!("`{}` is already an option of `{choice}`.", name.text),
+                            name.span,
+                            "choose a different name",
                         );
                     } else if let Some(first) = self.formulas.get(name.text.as_str()) {
                         let line = self.line_of(first.name.span.start);
-                        self.error(
-                            Diagnostic::new(
-                                format!(
-                                    "There's already a formula called `{}`, on line {line}.",
-                                    name.text
-                                ),
-                                name.span,
-                            )
-                            .with_help("give one of them a different name"),
+                        self.problem_help(
+                            format!(
+                                "There's already a formula called `{}`, on line {line}.",
+                                name.text
+                            ),
+                            name.span,
+                            "give one of them a different name",
                         );
                     } else {
                         self.formulas
@@ -182,6 +379,123 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Reports a record or choice name that is already taken.
+    fn type_name_is_free(&mut self, name: &Name) -> bool {
+        if KIND_WORDS.contains(&name.text.as_str()) {
+            self.problem_help(
+                format!("`{}` is already a kind of value.", name.text),
+                name.span,
+                "choose a different name; records and choices usually start with a capital letter, such as `Account`",
+            );
+            return false;
+        }
+        let existing = self
+            .records
+            .get(&name.text)
+            .map(|r| r.span)
+            .or_else(|| self.choices.get(&name.text).map(|c| c.0));
+        if let Some(span) = existing {
+            let line = self.line_of(span.start);
+            self.problem_help(
+                format!("`{}` is already defined, on line {line}.", name.text),
+                name.span,
+                "give one of them a different name",
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Whether the last record on `path` leads back to `target` through direct fields.
+    fn contains_itself(&self, target: &str, path: &mut Vec<String>) -> bool {
+        let current = path.last().cloned().unwrap_or_default();
+        let Some(def) = self.records.get(&current) else {
+            return false;
+        };
+        for field in &def.fields {
+            // Only direct fields matter: a list can be empty and a missing value can be missing.
+            if let Ty::Record { name, .. } = &field.ty {
+                if name == target {
+                    path.push(name.clone());
+                    return true;
+                }
+                if path.contains(name) {
+                    continue;
+                }
+                path.push(name.clone());
+                if self.contains_itself(target, path) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        false
+    }
+
+    /// The kind a written type names. Money takes `currency`.
+    fn resolve(&mut self, t: &Type, currency: &Currency) -> Ty {
+        match &t.kind {
+            TypeKind::Decimal => Ty::Decimal,
+            TypeKind::Whole => Ty::Whole,
+            TypeKind::Approximate => Ty::Approximate,
+            TypeKind::Money => Ty::Money(currency.clone()),
+            TypeKind::Percent => Ty::Percent,
+            TypeKind::Text => Ty::Text,
+            TypeKind::YesNo => Ty::YesNo,
+            TypeKind::List(inner) => Ty::List(Box::new(self.resolve(inner, currency))),
+            TypeKind::Maybe(inner) => match self.resolve(inner, currency) {
+                Ty::Maybe(t) => Ty::Maybe(t),
+                t => Ty::Maybe(Box::new(t)),
+            },
+            TypeKind::Named(name) => {
+                if let Some(def) = self.records.get(name) {
+                    Ty::Record {
+                        name: name.clone(),
+                        currency: def.has_money.then(|| currency.clone()),
+                    }
+                } else if self.choices.contains_key(name) {
+                    Ty::Choice(name.clone())
+                } else {
+                    let candidates: Vec<&str> = KIND_WORDS
+                        .iter()
+                        .copied()
+                        .chain(self.records.keys().map(String::as_str))
+                        .chain(self.choices.keys().map(String::as_str))
+                        .collect();
+                    let help = match closest(name, candidates) {
+                        Some(near) => format!("did you mean `{near}`?"),
+                        None => "the kinds are `decimal`, `whole`, `approximate`, `money`, `percent`, `text`, `yes_no`, `list of …` and the names of records and choices".into(),
+                    };
+                    self.problem_help(format!("`{name}` isn't a kind of value."), t.span, help);
+                    Ty::Unknown
+                }
+            }
+        }
+    }
+
+    fn check_decimals_kind(&mut self, ty: &Ty, written: &Type) {
+        let inner = match ty {
+            Ty::Maybe(t) => t,
+            t => t,
+        };
+        if written.decimals.is_some()
+            && !matches!(
+                inner,
+                Ty::Decimal | Ty::Money(_) | Ty::Percent | Ty::Unknown
+            )
+        {
+            self.problem(
+                format!(
+                    "Only decimal numbers, money and percentages can have a fixed number of decimal places, but these are {}.",
+                    ty.plural()
+                ),
+                written.span,
+            );
+        }
+    }
+
+    // ===== names =====
+
     fn lookup(&self, name: &str) -> Option<Binding> {
         self.scopes
             .iter()
@@ -194,12 +508,18 @@ impl<'p> Checker<'p> {
     fn name_is_free(&mut self, name: &Name, kind: NameKind) -> bool {
         if self.formulas.contains_key(name.text.as_str()) || BUILTINS.contains(&name.text.as_str())
         {
-            self.error(
-                Diagnostic::new(
-                    format!("`{}` is already the name of a formula.", name.text),
-                    name.span,
-                )
-                .with_help("choose a different name"),
+            self.problem_help(
+                format!("`{}` is already the name of a formula.", name.text),
+                name.span,
+                "choose a different name",
+            );
+            return false;
+        }
+        if let Some(choice) = self.options.get(&name.text).cloned() {
+            self.problem_help(
+                format!("`{}` is already an option of `{choice}`.", name.text),
+                name.span,
+                "choose a different name",
             );
             return false;
         }
@@ -212,26 +532,29 @@ impl<'p> Checker<'p> {
                 NameKind::Changing => "to change it, write `becomes` instead of `starts at`",
                 _ => "choose a different name",
             };
-            self.error(
-                Diagnostic::new(
-                    format!("`{}` already has a value, named on line {line}.", name.text),
-                    name.span,
-                )
-                .with_help(help),
+            self.problem_help(
+                format!("`{}` already has a value, named on line {line}.", name.text),
+                name.span,
+                help,
             );
             return false;
         }
         true
     }
 
-    fn declare(&mut self, name: &Name, ty: Ty, kind: NameKind) {
+    fn declare(&mut self, name: &Name, val: &Val, kind: NameKind, decimals: Option<u32>) {
         if self.name_is_free(name, kind) {
             self.scopes.last_mut().expect("a scope").insert(
                 name.text.clone(),
                 Binding {
-                    ty,
+                    ty: val.ty.clone(),
                     kind,
                     span: name.span,
+                    decimals,
+                    places: match decimals {
+                        Some(n) => Some(stored_places(&val.ty, n)),
+                        None => val.places,
+                    },
                 },
             );
         }
@@ -241,23 +564,38 @@ impl<'p> Checker<'p> {
         let defined_at = self.top_names.get(text).copied();
         if let (Some(ctx), Some(_)) = (&self.formula, defined_at) {
             let formula = ctx.name.clone();
-            self.error(
-                Diagnostic::new(
-                    format!(
-                        "A formula can only use its inputs and the values it names itself, and `{text}` is named outside `{formula}`."
-                    ),
-                    span,
-                )
-                .with_help(format!("add `{text}` as an input of `{formula}`")),
+            self.problem_help(
+                format!(
+                    "A formula can only use its inputs and the values it names itself, and `{text}` is named outside `{formula}`."
+                ),
+                span,
+                format!("add `{text}` as an input of `{formula}`"),
             );
             return;
         }
         if let Some(def) = defined_at.filter(|d| d.start > span.start && self.formula.is_none()) {
             let line = self.line_of(def.start);
-            self.error(
-                Diagnostic::new(format!("`{text}` is used before it is named."), span).with_help(
-                    format!("move this after line {line}, where `{text}` is named"),
-                ),
+            self.problem_help(
+                format!("`{text}` is used before it is named."),
+                span,
+                format!("move this after line {line}, where `{text}` is named"),
+            );
+            return;
+        }
+        if self.records.contains_key(text) {
+            self.problem_help(
+                format!("`{text}` is a record: a kind of value, not a value."),
+                span,
+                format!("make one with `{text} with field value, …`"),
+            );
+            return;
+        }
+        if let Some((_, options)) = self.choices.get(text) {
+            let example = options.first().cloned().unwrap_or_default();
+            self.problem_help(
+                format!("`{text}` is a choice: a kind of value, not a value."),
+                span,
+                format!("use one of its options, such as `{example}`"),
             );
             return;
         }
@@ -265,36 +603,41 @@ impl<'p> Checker<'p> {
             Some(near) => format!("did you mean `{near}`?"),
             None => format!("name it first, such as `{text} is …;`"),
         };
-        self.error(
-            Diagnostic::new(format!("I don't know what `{text}` is."), span).with_help(help),
-        );
+        self.problem_help(format!("I don't know what `{text}` is."), span, help);
     }
 
     /// The closest visible name, if one is close enough to be a typing mistake.
     fn suggest(&self, text: &str) -> Option<String> {
-        let names = self
+        let names: Vec<&str> = self
             .scopes
             .iter()
             .flat_map(|s| s.keys().map(String::as_str))
             .chain(self.formulas.keys().copied())
-            .chain(BUILTINS.iter().copied());
-        let limit = if text.len() <= 3 { 1 } else { 2 };
-        names
-            .map(|n| (edit_distance(text, n), n))
-            .filter(|(d, _)| *d <= limit)
-            .min()
-            .map(|(_, n)| n.to_string())
+            .chain(self.options.keys().map(String::as_str))
+            .chain(BUILTINS.iter().copied())
+            .collect();
+        closest(text, names)
     }
 
-    /// The kind of a name that may change, or a report of why it can't.
-    fn changeable(&mut self, name: &Name) -> Option<Ty> {
+    /// A name that may change, or a report of why it can't.
+    fn changeable(&mut self, name: &Name) -> Option<Binding> {
         let Some(binding) = self.lookup(&name.text) else {
-            self.unknown_name(&name.text, name.span);
+            if self.options.contains_key(&name.text) {
+                self.problem(
+                    format!(
+                        "`{}` is an option of a choice, so it can't change.",
+                        name.text
+                    ),
+                    name.span,
+                );
+            } else {
+                self.unknown_name(&name.text, name.span);
+            }
             return None;
         };
         let n = &name.text;
         let (message, help) = match binding.kind {
-            NameKind::Changing => return Some(binding.ty),
+            NameKind::Changing => return Some(binding),
             NameKind::Fixed => {
                 let line = self.line_of(binding.span.start);
                 (
@@ -315,37 +658,36 @@ impl<'p> Checker<'p> {
                 format!("name a new value from it, such as `new_{n} is {n} …;`"),
             ),
         };
-        self.error(Diagnostic::new(message, name.span).with_help(help));
+        self.problem_help(message, name.span, help);
         None
     }
 
-    // ----- statements -----
+    // ===== statements =====
 
-    /// Checks statements in order. Returns whether they always give a formula's answer.
+    /// Checks statements in order. Returns whether they always end a formula, with
+    /// `answer` or `fail`.
     fn statements(&mut self, stmts: &'p [Stmt]) -> bool {
-        let mut answered = false;
+        let mut ended = false;
         let mut reported = false;
         for stmt in stmts {
-            if answered && !reported {
-                self.error(
-                    Diagnostic::new(
-                        "This line can never run, because the formula has already given its answer.",
-                        stmt.span,
-                    )
-                    .with_help("remove it, or move it before `answer`"),
+            if ended && !reported {
+                self.problem_help(
+                    "This line can never run, because the formula has already finished.",
+                    stmt.span,
+                    "remove it, or move it before `answer` or `fail`",
                 );
                 reported = true;
             }
-            answered |= self.stmt(stmt);
+            ended |= self.stmt(stmt);
         }
-        answered
+        ended
     }
 
     fn block(&mut self, block: &'p Block, names: Vec<(String, Binding)>) -> bool {
         self.scopes.push(names.into_iter().collect());
-        let answered = self.statements(&block.statements);
+        let ended = self.statements(&block.statements);
         self.scopes.pop();
-        answered
+        ended
     }
 
     fn loop_name(&mut self, name: &Name, ty: Ty, kind: NameKind) -> Vec<(String, Binding)> {
@@ -353,9 +695,11 @@ impl<'p> Checker<'p> {
             vec![(
                 name.text.clone(),
                 Binding {
+                    places: if ty == Ty::Whole { Some(0) } else { None },
                     ty,
                     kind,
                     span: name.span,
+                    decimals: None,
                 },
             )]
         } else {
@@ -363,50 +707,88 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Reports a value that may have more decimal places than a declaration allows.
+    fn check_places(&mut self, what: &str, declared: u32, ty: &Ty, v: &Val, value_span: Span) {
+        let allowed = stored_places(ty, declared);
+        if v.ty == Ty::Unknown || v.places.is_some_and(|p| p <= allowed) {
+            return;
+        }
+        let shown = self.text(value_span);
+        self.problem_help(
+            format!("{what} is declared with {declared} decimals, but this value may have more."),
+            value_span,
+            format!("round it: `round {shown} to {declared} decimals`"),
+        );
+    }
+
+    fn declaration(&mut self, name: &Name, value: &'p Expr, decimals: Option<u32>, kind: NameKind) {
+        let v = self.expr(value);
+        if let Some(n) = decimals {
+            if matches!(v.ty, Ty::Decimal | Ty::Money(_) | Ty::Percent | Ty::Unknown) {
+                self.check_places(&format!("`{}`", name.text), n, &v.ty, &v, value.span);
+            } else {
+                self.problem(
+                    format!(
+                        "Only decimal numbers, money and percentages can have a fixed number of decimal places, but this is {}.",
+                        v.ty.describe()
+                    ),
+                    value.span,
+                );
+            }
+        }
+        self.declare(name, &v, kind, decimals);
+    }
+
     fn stmt(&mut self, stmt: &'p Stmt) -> bool {
         match &stmt.kind {
-            StmtKind::Binding { name, value } => {
-                let v = self.expr(value);
-                self.declare(name, v.ty, NameKind::Fixed);
-            }
-            StmtKind::Variable { name, value } => {
-                let v = self.expr(value);
-                self.declare(name, v.ty, NameKind::Changing);
-            }
+            StmtKind::Binding {
+                name,
+                value,
+                decimals,
+            } => self.declaration(name, value, *decimals, NameKind::Fixed),
+            StmtKind::Variable {
+                name,
+                value,
+                decimals,
+            } => self.declaration(name, value, *decimals, NameKind::Changing),
             StmtKind::ListBinding { name, items } => {
                 let mut elem: Option<Ty> = None;
+                let mut places = Some(0);
                 for item in items {
                     let v = self.expr(item);
+                    places = max_places(places, v.places);
                     elem = Some(match elem {
-                        None => v.ty,
+                        None => v.ty.clone(),
                         Some(first) => self.list_item(first, v, item.span),
                     });
                 }
                 let ty = Ty::List(Box::new(elem.unwrap_or(Ty::Unknown)));
-                self.declare(name, ty, NameKind::Fixed);
+                self.declare(name, &Val::exact(ty, places), NameKind::Fixed, None);
             }
-            StmtKind::Reassign { name, value } => {
-                let v = self.expr(value);
-                if let Some(target) = self.changeable(name) {
-                    self.assign(name, &target, &v, value.span);
+            StmtKind::Reassign { name, value } => match self.changeable(name) {
+                Some(b) => {
+                    let v = self.expr_expecting(value, &b.ty);
+                    self.assign(name, &b, &v, value.span);
+                    self.settle_currency(&name.text, &b, &v);
                 }
-            }
+                None => {
+                    self.expr(value);
+                }
+            },
             StmtKind::Add { amount, target } | StmtKind::Subtract { amount, target } => {
                 let v = self.expr(amount);
-                if let Some(t) = self.changeable(target) {
+                if let Some(b) = self.changeable(target) {
                     let op = if matches!(stmt.kind, StmtKind::Add { .. }) {
                         BinaryOp::Add
                     } else {
                         BinaryOp::Subtract
                     };
+                    let current = self.present(Val::exact(b.ty.clone(), b.places), target.span);
+                    let v = self.present(v, amount.span);
                     // `add x to total` is `total + x`.
-                    let result = self.arith(
-                        op,
-                        (Val::of(t.clone()), target.span),
-                        (v, amount.span),
-                        stmt.span,
-                    );
-                    self.assign(target, &t, &result, amount.span);
+                    let result =
+                        self.arith(op, (current, target.span), (v, amount.span), stmt.span);
+                    self.assign(target, &b, &result, amount.span);
                 }
             }
             StmtKind::If {
@@ -414,13 +796,26 @@ impl<'p> Checker<'p> {
                 otherwise,
             } => {
                 let mut all = true;
+                // Names known to be present because earlier conditions were false.
+                let mut present_after: Vec<String> = Vec::new();
                 for (condition, body) in branches {
+                    let scope = self.narrowed(&present_after);
+                    self.scopes.push(scope);
                     let v = self.expr(condition);
+                    let v = self.present(v, condition.span);
                     self.expect_yes_no(&v, condition.span);
-                    all &= self.block(body, Vec::new());
+                    let mut when_true = present_after.clone();
+                    when_true.extend(narrowing(condition, true));
+                    let names = self.narrowed(&when_true).into_iter().collect();
+                    self.scopes.pop();
+                    all &= self.block(body, names);
+                    present_after.extend(narrowing(condition, false));
                 }
                 return match otherwise {
-                    Some(body) => self.block(body, Vec::new()) && all,
+                    Some(body) => {
+                        let names = self.narrowed(&present_after).into_iter().collect();
+                        self.block(body, names) && all
+                    }
                     None => false,
                 };
             }
@@ -431,6 +826,7 @@ impl<'p> Checker<'p> {
             } => return self.check_stmt(stmt, subject, arms, otherwise.as_ref()),
             StmtKind::Repeat { count, body } => {
                 let v = self.expr(count);
+                let v = self.present(v, count.span);
                 self.expect_count(&v, count.span, "The number of repeats");
                 self.block(body, Vec::new());
             }
@@ -442,6 +838,7 @@ impl<'p> Checker<'p> {
             } => {
                 for bound in [from, to] {
                     let v = self.expr(bound);
+                    let v = self.present(v, bound.span);
                     self.expect_count(&v, bound.span, "Each end of the range");
                 }
                 let names = self.loop_name(var, Ty::Whole, NameKind::Counter);
@@ -449,19 +846,18 @@ impl<'p> Checker<'p> {
             }
             StmtKind::ForIn { var, list, body } => {
                 let v = self.expr(list);
+                let v = self.present(v, list.span);
                 let elem = match v.ty {
                     Ty::List(t) => *t,
                     Ty::Unknown => Ty::Unknown,
                     other => {
-                        self.error(
-                            Diagnostic::new(
-                                format!(
-                                    "`for each … in` goes through a list, but this is {}.",
-                                    other.describe()
-                                ),
-                                list.span,
-                            )
-                            .with_help("to count, write `for each n from 1 to 10`"),
+                        self.problem_help(
+                            format!(
+                                "`for each … in` goes through a list, but this is {}.",
+                                other.describe()
+                            ),
+                            list.span,
+                            "to count, write `for each n from 1 to 10`",
                         );
                         Ty::Unknown
                     }
@@ -476,24 +872,45 @@ impl<'p> Checker<'p> {
                     self.define_formula(def);
                 }
             }
+            StmtKind::Record { .. } | StmtKind::Choice { .. } => {}
             StmtKind::Answer(value) => {
-                let v = self.expr(value);
+                let v = if let ExprKind::Missing = value.kind {
+                    Val::exact(Ty::Maybe(Box::new(Ty::Unknown)), Some(0))
+                } else {
+                    self.expr(value)
+                };
                 if let Some(ctx) = &mut self.formula {
-                    ctx.answers.push((v.ty, value.span));
+                    ctx.answers.push((v.ty, v.places, value.span));
+                }
+                return true;
+            }
+            StmtKind::Fail(reason) => {
+                let v = self.expr(reason);
+                if !matches!(v.ty, Ty::Text | Ty::Unknown) {
+                    self.problem_help(
+                        format!(
+                            "`fail` needs a reason written as text, but this is {}.",
+                            v.ty.describe()
+                        ),
+                        reason.span,
+                        "write the reason in quotes, such as `fail \"A rate can't be negative\";`",
+                    );
+                }
+                if let Some(ctx) = &mut self.formula {
+                    ctx.can_fail = true;
                 }
                 return true;
             }
             StmtKind::Show(values) => {
                 if self.formula.is_some() {
-                    self.error(
-                        Diagnostic::new(
-                            "A formula can't show anything; it only gives an answer.",
-                            stmt.span,
-                        )
-                        .with_help("show the answer where the formula is used"),
+                    self.problem_help(
+                        "A formula can't show anything; it only gives an answer.",
+                        stmt.span,
+                        "show the answer where the formula is used",
                     );
                 }
                 for value in values {
+                    // Showing a value that might be missing is fine: it shows `missing`.
                     self.expr(value);
                 }
             }
@@ -501,15 +918,31 @@ impl<'p> Checker<'p> {
         false
     }
 
+    /// Bindings that treat each named value as present.
+    fn narrowed(&self, names: &[String]) -> HashMap<String, Binding> {
+        let mut scope = HashMap::new();
+        for name in names {
+            if let Some(mut b) = self.lookup(name)
+                && let Ty::Maybe(inner) = b.ty
+            {
+                b.ty = *inner;
+                scope.insert(name.clone(), b);
+            }
+        }
+        scope
+    }
+
     fn check_stmt(
         &mut self,
         stmt: &Stmt,
         subject: &'p Expr,
-        arms: &'p [doll_syntax::ast::WhenArm],
+        arms: &'p [WhenArm],
         otherwise: Option<&'p Block>,
     ) -> bool {
         let s = self.expr(subject);
+        let s = self.present(s, subject.span);
         let (mut has_yes, mut has_no) = (false, false);
+        let mut covered: BTreeSet<String> = BTreeSet::new();
         let mut all = true;
         for arm in arms {
             for pattern in &arm.patterns {
@@ -519,6 +952,16 @@ impl<'p> Checker<'p> {
                         if let ExprKind::YesNo(b) = pattern.low.kind {
                             has_yes |= b;
                             has_no |= !b;
+                        }
+                        if let (Ty::Choice(_), ExprKind::Name(option)) =
+                            (&low.ty, &pattern.low.kind)
+                            && !covered.insert(option.clone())
+                        {
+                            self.problem_help(
+                                format!("`{option}` is already handled above."),
+                                pattern.low.span,
+                                "remove this case",
+                            );
                         }
                         self.compare(
                             BinaryOp::Equal,
@@ -530,14 +973,17 @@ impl<'p> Checker<'p> {
                     Some(high_expr) => {
                         let high = self.expr(high_expr);
                         let span = Span::new(pattern.low.span.start, high_expr.span.end);
-                        if matches!(s.ty, Ty::Text | Ty::YesNo) {
-                            self.error(Diagnostic::new(
+                        if matches!(
+                            s.ty,
+                            Ty::Text | Ty::YesNo | Ty::Choice(_) | Ty::Record { .. }
+                        ) {
+                            self.problem(
                                 format!(
                                     "A range like `a to b` needs numbers, money or percentages, but this `check` is on {}.",
                                     s.ty.describe()
                                 ),
                                 span,
-                            ));
+                            );
                             continue;
                         }
                         for (v, e) in [(low, &pattern.low), (high, high_expr)] {
@@ -553,38 +999,80 @@ impl<'p> Checker<'p> {
             }
             all &= self.block(&arm.body, Vec::new());
         }
-        match otherwise {
-            Some(body) => self.block(body, Vec::new()) && all,
-            None => {
-                let covered = s.ty == Ty::YesNo && has_yes && has_no;
-                if !covered && s.ty != Ty::Unknown {
-                    self.error(
-                        Diagnostic::new(
-                            format!(
-                                "This `check` doesn't handle every possible value of `{}`.",
-                                self.text(subject.span)
-                            ),
-                            stmt.span,
-                        )
-                        .with_help("add `otherwise { … }` as the last case"),
-                    );
+        if let Some(body) = otherwise {
+            return self.block(body, Vec::new()) && all;
+        }
+        let shown = self.text(subject.span);
+        match &s.ty {
+            Ty::Unknown => false,
+            Ty::YesNo if has_yes && has_no => all,
+            Ty::Choice(choice) => {
+                let options = self
+                    .choices
+                    .get(choice)
+                    .map(|c| c.1.clone())
+                    .unwrap_or_default();
+                let left: Vec<String> = options
+                    .into_iter()
+                    .filter(|o| !covered.contains(o))
+                    .collect();
+                if left.is_empty() {
+                    return all;
                 }
-                covered && all
+                let listed = join(&left.iter().map(String::as_str).collect::<Vec<_>>(), "or");
+                self.problem_help(
+                    format!("You haven't said what to do when {shown} is {listed}."),
+                    stmt.span,
+                    format!(
+                        "add `when {} {{ … }}`, or `otherwise {{ … }}` as the last case",
+                        left[0]
+                    ),
+                );
+                false
+            }
+            _ => {
+                self.problem_help(
+                    format!("This `check` doesn't handle every possible value of `{shown}`."),
+                    stmt.span,
+                    "add `otherwise { … }` as the last case",
+                );
+                false
             }
         }
     }
 
-    fn assign(&mut self, name: &Name, target: &Ty, v: &Val, span: Span) {
-        if !accepts(target, v) {
-            self.error(Diagnostic::new(
+    fn assign(&mut self, name: &Name, target: &Binding, v: &Val, span: Span) {
+        if !accepts(&target.ty, v) {
+            self.problem(
                 format!(
                     "`{}` holds {}, so it can't become {}.",
                     name.text,
-                    target.describe(),
+                    target.ty.describe(),
                     v.ty.describe()
                 ),
                 span,
-            ));
+            );
+            return;
+        }
+        if let Some(n) = target.decimals {
+            self.check_places(&format!("`{}`", name.text), n, &target.ty, v, span);
+        }
+    }
+
+    /// A value that started as `missing as money` takes the currency of the first amount
+    /// it is given.
+    fn settle_currency(&mut self, name: &str, b: &Binding, v: &Val) {
+        if b.ty.currency() != Some(&Currency::Input) || self.formula.is_some() {
+            return;
+        }
+        let Some(c) = v.ty.currency().filter(|c| **c != Currency::Input).cloned() else {
+            return;
+        };
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                slot.ty = slot.ty.with_currency(&c);
+                return;
+            }
         }
     }
 
@@ -595,74 +1083,98 @@ impl<'p> Checker<'p> {
         if first == Ty::Whole && v.ty == Ty::Decimal {
             return Ty::Decimal;
         }
-        self.error(Diagnostic::new(
+        if let Ty::Maybe(_) = v.ty
+            && accepts(&v.ty, &Val::of(first.clone()))
+        {
+            return v.ty;
+        }
+        self.problem(
             format!(
                 "Every item of a list must be the same kind, but this is {} and the first item is {}.",
                 v.ty.describe(),
                 first.describe()
             ),
             span,
-        ));
+        );
         first
     }
 
     fn expect_yes_no(&mut self, v: &Val, span: Span) {
         if !matches!(v.ty, Ty::YesNo | Ty::Unknown) {
-            self.error(Diagnostic::new(
+            self.problem(
                 format!(
                     "A condition must be yes or no, but this is {}.",
                     v.ty.describe()
                 ),
                 span,
-            ));
+            );
         }
     }
 
     fn expect_count(&mut self, v: &Val, span: Span, what: &str) {
         if !matches!(v.ty, Ty::Whole | Ty::Decimal | Ty::Unknown) {
-            self.error(Diagnostic::new(
+            self.problem(
                 format!(
                     "{what} must be a whole number, but this is {}.",
                     v.ty.describe()
                 ),
                 span,
-            ));
+            );
         }
     }
 
-    // ----- formulas -----
+    // ===== formulas =====
 
     fn define_formula(&mut self, def: FormulaDef<'p>) {
         let mut seen = HashSet::new();
         let mut tys = Vec::new();
         for p in def.params {
             if !seen.insert(p.name.text.as_str()) {
-                self.error(Diagnostic::new(
+                self.problem(
                     format!("`{}` is already an input of this formula.", p.name.text),
                     p.name.span,
-                ));
+                );
             }
-            tys.push(
-                p.ty.as_ref()
-                    .map_or(Ty::Unknown, |t| Ty::from_type(t, &Currency::Input)),
-            );
+            if let Some(choice) = self.options.get(&p.name.text).cloned() {
+                self.problem_help(
+                    format!("`{}` is already an option of `{choice}`.", p.name.text),
+                    p.name.span,
+                    "choose a different name",
+                );
+            }
+            let ty = match &p.ty {
+                Some(t) => {
+                    let ty = self.resolve(t, &Currency::Input);
+                    self.check_decimals_kind(&ty, t);
+                    ty
+                }
+                None => Ty::Unknown,
+            };
+            tys.push(ty);
         }
         self.run_formula(def, tys);
     }
 
-    /// Checks a formula's body with the given input kinds and returns its answer kind.
-    fn run_formula(&mut self, def: FormulaDef<'p>, tys: Vec<Ty>) -> Ty {
+    /// Checks a formula's body with the given input kinds and returns its answer.
+    fn run_formula(&mut self, def: FormulaDef<'p>, tys: Vec<Ty>) -> Answer {
         let inputs = def
             .params
             .iter()
             .zip(tys)
             .map(|(p, ty)| {
+                let decimals = p.ty.as_ref().and_then(|t| t.decimals);
                 (
                     p.name.text.clone(),
                     Binding {
+                        places: match (decimals, &ty) {
+                            (Some(n), _) => Some(stored_places(&ty, n)),
+                            (None, Ty::Whole) => Some(0),
+                            _ => None,
+                        },
                         ty,
                         kind: NameKind::Input,
                         span: p.name.span,
+                        decimals,
                     },
                 )
             })
@@ -671,6 +1183,7 @@ impl<'p> Checker<'p> {
         let saved_ctx = self.formula.replace(FormulaCtx {
             name: def.name.text.clone(),
             answers: Vec::new(),
+            can_fail: false,
         });
         self.stack.push(def.name.text.clone());
 
@@ -681,129 +1194,116 @@ impl<'p> Checker<'p> {
         self.scopes = saved_scopes;
 
         if !always {
-            self.error(
-                Diagnostic::new(
-                    format!("`{}` doesn't always give an answer.", def.name.text),
-                    def.name.span,
-                )
-                .with_help("make sure every way through it ends with `answer …;`"),
+            self.problem_help(
+                format!("`{}` doesn't always give an answer.", def.name.text),
+                def.name.span,
+                "make sure every way through it ends with `answer …;` or `fail …;`",
             );
         }
 
         let mut result: Option<Ty> = None;
-        for (ty, span) in ctx.answers {
+        let mut places = Some(0);
+        for (ty, p, span) in ctx.answers {
+            places = max_places(places, p);
             result = Some(match result {
                 None => ty,
-                Some(r) if r == ty || ty == Ty::Unknown => r,
-                Some(Ty::Unknown) => ty,
-                Some(Ty::Whole | Ty::Decimal) if matches!(ty, Ty::Whole | Ty::Decimal) => {
-                    Ty::Decimal
-                }
-                Some(r) => {
-                    self.error(Diagnostic::new(
-                        format!(
-                            "This answer is {}, but an earlier answer is {}.",
-                            ty.describe(),
-                            r.describe()
-                        ),
-                        span,
-                    ));
-                    r
-                }
+                Some(r) => match unify(&r, &ty) {
+                    Some(t) => t,
+                    None => {
+                        self.problem(
+                            format!(
+                                "This answer is {}, but an earlier answer is {}.",
+                                ty.describe(),
+                                r.describe()
+                            ),
+                            span,
+                        );
+                        r
+                    }
+                },
             });
         }
-        result.unwrap_or(Ty::Unknown)
+        Answer {
+            ty: result.unwrap_or(Ty::Unknown),
+            places,
+            can_fail: ctx.can_fail,
+        }
     }
 
     fn call(&mut self, callee: &Name, args: &'p [Expr], span: Span) -> Val {
-        let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
         let name = callee.text.as_str();
 
         if BUILTINS.contains(&name) {
+            let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
             if args.len() != 2 {
-                self.error(Diagnostic::new(
+                self.problem(
                     format!("`{name}` takes 2 inputs, but this gives {}.", args.len()),
                     span,
-                ));
+                );
             }
-            for (arg, v) in args.iter().zip(&vals) {
+            for (arg, v) in args.iter().zip(vals) {
+                let v = self.present(v, arg.span);
                 if !matches!(v.ty, Ty::Whole | Ty::Decimal | Ty::Unknown) {
-                    self.error(Diagnostic::new(
+                    self.problem(
                         format!(
                             "`{name}` works on whole numbers, but this is {}.",
                             v.ty.describe()
                         ),
                         arg.span,
-                    ));
+                    );
                 }
             }
-            return Val::of(Ty::Whole);
+            return Val::exact(Ty::Whole, Some(0));
         }
 
         let Some(def) = self.formulas.get(name).copied() else {
-            if self.lookup(name).is_some() {
-                self.error(Diagnostic::new(
-                    format!("`{name}` is a value, not a formula."),
-                    callee.span,
-                ));
+            for a in args {
+                self.expr(a);
+            }
+            if self.lookup(name).is_some() || self.options.contains_key(name) {
+                self.problem(format!("`{name}` is a value, not a formula."), callee.span);
             } else {
                 let help = match self.suggest(name) {
                     Some(near) => format!("did you mean `{near}`?"),
                     None => format!("define it with `formula {name}(…) {{ … }}`"),
                 };
-                self.error(
-                    Diagnostic::new(format!("There's no formula called `{name}`."), callee.span)
-                        .with_help(help),
+                self.problem_help(
+                    format!("There's no formula called `{name}`."),
+                    callee.span,
+                    help,
                 );
             }
             return Val::unknown();
         };
 
-        if let Some(pos) = self.stack.iter().position(|f| f == name) {
-            // Report each circle once, whichever formula it is found from.
-            let mut members = self.stack[pos..].to_vec();
-            members.sort();
-            if !self.cycles.insert(members) {
-                return Val::unknown();
-            }
-            let message = if pos + 1 == self.stack.len() {
-                format!("A formula can't use itself, so `{name}` can't be used here.")
-            } else {
-                let chain = self.stack[pos..].join(" → ");
-                format!(
-                    "`{name}` can't be used here: it would end up using itself ({chain} → {name})."
-                )
-            };
-            self.error(
-                Diagnostic::new(message, callee.span)
-                    .with_help("use `repeat` or `for each` to work something out step by step"),
-            );
-            return Val::unknown();
-        }
-
         if args.len() != def.params.len() {
+            for a in args {
+                self.expr(a);
+            }
             let n = def.params.len();
-            self.error(Diagnostic::new(
+            self.problem(
                 format!(
                     "`{name}` takes {n} input{}, but this gives {}.",
                     if n == 1 { "" } else { "s" },
                     args.len()
                 ),
                 span,
-            ));
+            );
             return Val::unknown();
         }
 
         let mut ok = true;
         let mut currency: Option<Currency> = None;
         let mut tys = Vec::new();
-        for ((param, arg), v) in def.params.iter().zip(args).zip(&vals) {
+        for (param, arg) in def.params.iter().zip(args) {
             let Some(declared) = &param.ty else {
-                tys.push(v.ty.clone());
+                let v = self.expr(arg);
+                tys.push(v.ty);
                 continue;
             };
-            let expected = Ty::from_type(declared, &Currency::Input);
-            if !accepts(&expected, v) {
+            let expected = self.resolve(declared, &Currency::Input);
+            let v = self.expr_expecting(arg, &expected);
+            if !accepts(&expected, &v) {
                 let mut d = Diagnostic::new(
                     format!(
                         "`{}` should be {}, but this is {}.",
@@ -815,10 +1315,23 @@ impl<'p> Checker<'p> {
                 );
                 if expected == Ty::Percent && v.lit != Lit::No {
                     d = d.with_help(format!("did you mean `{}%`?", self.text(arg.span)));
+                } else if let Ty::Maybe(_) = v.ty {
+                    d = d.with_help(
+                        "check it first with `if … is missing`, or give a fallback with `or else`",
+                    );
                 }
                 self.error(d);
                 ok = false;
                 continue;
+            }
+            if let Some(n) = declared.decimals {
+                self.check_places(
+                    &format!("`{}`", param.name.text),
+                    n,
+                    &expected,
+                    &v,
+                    arg.span,
+                );
             }
             if expected.currency().is_some()
                 && let Some(c) = v.ty.currency()
@@ -826,14 +1339,15 @@ impl<'p> Checker<'p> {
                 match &currency {
                     None => currency = Some(c.clone()),
                     Some(first) if first != c => {
-                        self.error(Diagnostic::new(
+                        self.problem_help(
                             format!(
                                 "All money inputs to `{name}` must be in the same currency, but this is in {} and an earlier one is in {}.",
                                 c.name(),
                                 first.name()
                             ),
                             arg.span,
-                        ).with_help("convert it first, with `convert … to … at …`"));
+                            "convert it first, with `convert … to … at …`",
+                        );
                         ok = false;
                     }
                     Some(_) => {}
@@ -842,6 +1356,10 @@ impl<'p> Checker<'p> {
             tys.push(match (&expected, &v.ty) {
                 (_, Ty::Unknown) => expected.clone(),
                 (Ty::Decimal | Ty::Whole | Ty::Approximate, _) => expected.clone(),
+                (Ty::Maybe(_), _) => match v.ty.currency() {
+                    Some(c) => expected.with_currency(c),
+                    None => expected.clone(),
+                },
                 _ => v.ty.clone(),
             });
         }
@@ -849,38 +1367,125 @@ impl<'p> Checker<'p> {
             return Val::unknown();
         }
 
-        let key = (name.to_string(), tys);
-        if let Some(ty) = self.cache.get(&key) {
-            return Val::of(ty.clone());
+        if let Some(pos) = self.stack.iter().position(|f| f == name) {
+            // Report each circle once, whichever formula it is found from.
+            let mut members = self.stack[pos..].to_vec();
+            members.sort();
+            if self.cycles.insert(members) {
+                let message = if pos + 1 == self.stack.len() {
+                    format!("A formula can't use itself, so `{name}` can't be used here.")
+                } else {
+                    let chain = self.stack[pos..].join(" → ");
+                    format!(
+                        "`{name}` can't be used here: it would end up using itself ({chain} → {name})."
+                    )
+                };
+                self.problem_help(
+                    message,
+                    callee.span,
+                    "use `repeat` or `for each` to work something out step by step",
+                );
+            }
+            return Val::unknown();
         }
-        let answer = self.run_formula(def, key.1.clone());
-        self.cache.insert(key, answer.clone());
-        Val::of(answer)
+
+        let key = (name.to_string(), tys);
+        let answer = match self.cache.get(&key) {
+            Some(a) => a.clone(),
+            None => {
+                let a = self.run_formula(def, key.1.clone());
+                self.cache.insert(key, a.clone());
+                a
+            }
+        };
+        let ty = if answer.can_fail {
+            Ty::Fallible(Box::new(answer.ty))
+        } else {
+            answer.ty
+        };
+        Val::exact(ty, answer.places)
     }
 
-    // ----- expressions -----
+    // ===== expressions =====
 
+    /// Checks an expression. A formula that can fail must be handled right where it is
+    /// used, so its answer is reported unless `or else` or `or stop` follows.
     fn expr(&mut self, e: &'p Expr) -> Val {
+        let v = self.expr_raw(e);
+        if let Ty::Fallible(inner) = v.ty {
+            let name = match &e.kind {
+                ExprKind::Call { callee, .. } => format!("`{}`", callee.text),
+                _ => "This formula".into(),
+            };
+            self.problem_help(
+                format!("{name} can fail, but nothing here says what to do if it does."),
+                e.span,
+                "add `or else <value>` to use a fallback, or `or stop` to stop the program with the reason",
+            );
+            return Val { ty: *inner, ..v };
+        }
+        v
+    }
+
+    /// Checks an expression that goes where a value of kind `expected` is needed. A bare
+    /// `missing` is allowed there if the kind may be missing.
+    fn expr_expecting(&mut self, e: &'p Expr, expected: &Ty) -> Val {
+        if let ExprKind::Missing = e.kind
+            && let Ty::Maybe(_) = expected
+        {
+            return Val::exact(expected.clone(), Some(0));
+        }
+        self.expr(e)
+    }
+
+    /// Reports a value that might be missing where a value is needed.
+    fn present(&mut self, v: Val, span: Span) -> Val {
+        match v.ty {
+            Ty::Maybe(inner) => {
+                let shown = self.text(span);
+                let subject = if is_simple_name(shown) {
+                    format!("`{shown}`")
+                } else {
+                    "This value".into()
+                };
+                self.problem_help(
+                    format!("{subject} might be missing."),
+                    span,
+                    "check it first with `if … is missing`, or give a fallback with `or else`",
+                );
+                Val { ty: *inner, ..v }
+            }
+            _ => v,
+        }
+    }
+
+    fn expr_raw(&mut self, e: &'p Expr) -> Val {
         match &e.kind {
             ExprKind::Number(n) => Val {
                 ty: Ty::Decimal,
                 lit: if n.contains('.') { Lit::Frac } else { Lit::Int },
+                places: Some(written_places(n)),
             },
-            ExprKind::Money { currency, .. } => {
-                Val::of(Ty::Money(Currency::Code(currency.clone())))
-            }
-            ExprKind::Percent(_) => Val::of(Ty::Percent),
+            ExprKind::Money { amount, currency } => Val::exact(
+                Ty::Money(Currency::Code(currency.clone())),
+                Some(written_places(amount)),
+            ),
+            ExprKind::Percent(p) => Val::exact(Ty::Percent, Some(written_places(p) + 2)),
             ExprKind::Text(_) => Val::of(Ty::Text),
             ExprKind::YesNo(_) => Val::of(Ty::YesNo),
             ExprKind::Name(n) => match self.lookup(n) {
-                Some(b) => Val::of(b.ty),
-                None => {
-                    self.unknown_name(n, e.span);
-                    Val::unknown()
-                }
+                Some(b) => Val::exact(b.ty, b.places),
+                None => match self.options.get(n) {
+                    Some(choice) => Val::of(Ty::Choice(choice.clone())),
+                    None => {
+                        self.unknown_name(n, e.span);
+                        Val::unknown()
+                    }
+                },
             },
             ExprKind::Unary { op, operand } => {
                 let v = self.expr(operand);
+                let v = self.present(v, operand.span);
                 match op {
                     UnaryOp::Not => {
                         self.expect_yes_no(&v, operand.span);
@@ -894,71 +1499,109 @@ impl<'p> Checker<'p> {
                         | Ty::Percent
                         | Ty::Unknown => v,
                         other => {
-                            self.error(Diagnostic::new(
+                            self.problem(
                                 format!(
                                     "`-` works on numbers, money and percentages, not on {}.",
                                     other.describe()
                                 ),
                                 e.span,
-                            ));
+                            );
                             Val::unknown()
                         }
                     },
                 }
             }
-            ExprKind::Binary { op, left, right } => {
-                let l = self.expr(left);
-                let r = self.expr(right);
-                match op {
-                    BinaryOp::And | BinaryOp::Or => {
-                        self.expect_yes_no(&l, left.span);
-                        self.expect_yes_no(&r, right.span);
-                        Val::of(Ty::YesNo)
-                    }
-                    BinaryOp::Equal
-                    | BinaryOp::NotEqual
-                    | BinaryOp::Less
-                    | BinaryOp::Greater
-                    | BinaryOp::LessEqual
-                    | BinaryOp::GreaterEqual => {
-                        self.compare(*op, (l, left.span), (r, right.span), e.span);
-                        Val::of(Ty::YesNo)
-                    }
-                    _ => self.arith(*op, (l, left.span), (r, right.span), e.span),
+            ExprKind::Binary { op, left, right } => match op {
+                BinaryOp::And | BinaryOp::Or => {
+                    let l = self.expr(left);
+                    let l = self.present(l, left.span);
+                    self.expect_yes_no(&l, left.span);
+                    // `a is not missing and a > 1`: the right side knows `a` is there.
+                    let names = narrowing(left, *op == BinaryOp::And);
+                    let scope = self.narrowed(&names);
+                    self.scopes.push(scope);
+                    let r = self.expr(right);
+                    self.scopes.pop();
+                    let r = self.present(r, right.span);
+                    self.expect_yes_no(&r, right.span);
+                    Val::of(Ty::YesNo)
                 }
-            }
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::Greater
+                | BinaryOp::LessEqual
+                | BinaryOp::GreaterEqual => {
+                    if let ExprKind::Missing = right.kind {
+                        self.problem_help(
+                            "To ask whether a value is missing, write `is missing`.",
+                            e.span,
+                            format!("write `{} is missing`", self.text(left.span)),
+                        );
+                        return Val::of(Ty::YesNo);
+                    }
+                    let l = self.expr(left);
+                    let l = self.present(l, left.span);
+                    let r = self.expr(right);
+                    let r = self.present(r, right.span);
+                    self.compare(*op, (l, left.span), (r, right.span), e.span);
+                    Val::of(Ty::YesNo)
+                }
+                _ => {
+                    let l = self.expr(left);
+                    let l = self.present(l, left.span);
+                    let r = self.expr(right);
+                    let r = self.present(r, right.span);
+                    self.arith(*op, (l, left.span), (r, right.span), e.span)
+                }
+            },
             ExprKind::As { value, ty } => {
+                let to = self.resolve(ty, &Currency::Input);
+                if let ExprKind::Missing = value.kind {
+                    return Val::exact(
+                        match to {
+                            Ty::Maybe(t) => Ty::Maybe(t),
+                            Ty::Unknown => Ty::Unknown,
+                            t => Ty::Maybe(Box::new(t)),
+                        },
+                        Some(0),
+                    );
+                }
                 let v = self.expr(value);
-                self.convert_as(v, value.span, ty, e.span)
+                let v = if let Ty::Maybe(_) = to {
+                    v
+                } else {
+                    self.present(v, value.span)
+                };
+                self.convert_as(v, value.span, to, e.span)
             }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span),
             ExprKind::Round { value, places, .. } => {
                 let v = self.expr(value);
+                let v = self.present(v, value.span);
                 match v.ty {
-                    Ty::Decimal | Ty::Whole | Ty::Money(_) | Ty::Percent | Ty::Unknown => {
-                        Val::of(v.ty)
-                    }
+                    Ty::Decimal | Ty::Money(_) => Val::exact(v.ty, Some(*places)),
+                    Ty::Percent | Ty::Unknown => Val::exact(v.ty, Some(*places + 2)),
+                    Ty::Whole => Val::exact(v.ty, Some(0)),
                     Ty::Approximate => {
-                        self.error(
-                            Diagnostic::new(
-                                "`round` gives an exact result, so it needs an exact number, not an approximate one.",
-                                value.span,
-                            )
-                            .with_help(format!(
+                        self.problem_help(
+                            "`round` gives an exact result, so it needs an exact number, not an approximate one.",
+                            value.span,
+                            format!(
                                 "write `round {} as decimal to {places} decimals`",
                                 self.text(value.span)
-                            )),
+                            ),
                         );
-                        Val::of(Ty::Decimal)
+                        Val::exact(Ty::Decimal, Some(*places))
                     }
                     other => {
-                        self.error(Diagnostic::new(
+                        self.problem(
                             format!(
                                 "`round` works on numbers, money and percentages, not on {}.",
                                 other.describe()
                             ),
                             value.span,
-                        ));
+                        );
                         Val::unknown()
                     }
                 }
@@ -969,102 +1612,382 @@ impl<'p> Checker<'p> {
                 rate,
             } => {
                 let v = self.expr(value);
+                let v = self.present(v, value.span);
                 let r = self.expr(rate);
+                let r = self.present(r, rate.span);
                 match &v.ty {
                     Ty::Money(Currency::Code(from)) if from == currency => {
-                        self.error(Diagnostic::new(
+                        self.problem(
                             format!(
                                 "This is already in {currency}, so there's nothing to convert."
                             ),
                             e.span,
-                        ));
+                        );
                     }
                     Ty::Money(_) | Ty::Unknown => {}
                     other => {
-                        self.error(
-                            Diagnostic::new(
-                                format!(
-                                    "`convert` changes money from one currency to another, but this is {}.",
-                                    other.describe()
-                                ),
-                                value.span,
-                            )
-                            .with_help(format!(
+                        self.problem_help(
+                            format!(
+                                "`convert` changes money from one currency to another, but this is {}.",
+                                other.describe()
+                            ),
+                            value.span,
+                            format!(
                                 "to make an amount, write it with a currency, such as `100 {currency}`"
-                            )),
+                            ),
                         );
                     }
                 }
                 if !matches!(r.ty, Ty::Decimal | Ty::Whole | Ty::Unknown) {
-                    self.error(Diagnostic::new(
+                    self.problem(
                         format!(
                             "An exchange rate must be an exact plain number, such as `0.92`, but this is {}.",
                             r.ty.describe()
                         ),
                         rate.span,
-                    ));
+                    );
                 }
-                Val::of(Ty::Money(Currency::Code(currency.clone())))
+                Val::exact(
+                    Ty::Money(Currency::Code(currency.clone())),
+                    sum_places(v.places, r.places),
+                )
             }
             ExprKind::Split { value, parts } => {
                 let v = self.expr(value);
+                let v = self.present(v, value.span);
                 let p = self.expr(parts);
+                let p = self.present(p, parts.span);
                 self.expect_count(&p, parts.span, "The number of parts");
                 match v.ty {
-                    Ty::Money(c) => Val::of(Ty::List(Box::new(Ty::Money(c)))),
+                    Ty::Money(c) => {
+                        let places = match &c {
+                            Currency::Code(code) => Some(minor_units(code)),
+                            Currency::Input => None,
+                        };
+                        Val::exact(Ty::List(Box::new(Ty::Money(c))), places)
+                    }
                     Ty::Unknown => Val::unknown(),
                     other => {
-                        self.error(Diagnostic::new(
+                        self.problem(
                             format!(
                                 "`split` shares out an amount of money, but this is {}.",
                                 other.describe()
                             ),
                             value.span,
-                        ));
+                        );
                         Val::unknown()
                     }
                 }
             }
             ExprKind::Item { index, list } => {
                 let i = self.expr(index);
+                let i = self.present(i, index.span);
                 self.expect_count(&i, index.span, "A list position");
                 let l = self.expr(list);
+                let l = self.present(l, list.span);
                 match l.ty {
-                    Ty::List(t) => Val::of(*t),
+                    Ty::List(t) => Val::exact(*t, l.places),
                     Ty::Unknown => Val::unknown(),
                     other => {
-                        self.error(Diagnostic::new(
+                        self.problem(
                             format!(
                                 "`item … of` needs a list, but this is {}.",
                                 other.describe()
                             ),
                             list.span,
-                        ));
+                        );
                         Val::unknown()
                     }
                 }
             }
             ExprKind::Aggregate { kind, list } => {
                 let l = self.expr(list);
+                let l = self.present(l, list.span);
                 self.aggregate(*kind, l, list.span)
             }
             ExprKind::ValueOf(inner) => {
                 let v = self.expr(inner);
+                let v = self.present(v, inner.span);
                 match v.ty {
-                    Ty::Money(_) | Ty::Unknown => Val::of(Ty::Decimal),
+                    Ty::Money(_) | Ty::Unknown => Val::exact(Ty::Decimal, v.places),
                     other => {
-                        self.error(Diagnostic::new(
+                        self.problem(
                             format!(
                                 "`value of` takes the number out of an amount of money, but this is {}.",
                                 other.describe()
                             ),
                             inner.span,
-                        ));
+                        );
                         Val::unknown()
                     }
                 }
             }
+            ExprKind::Field { value, field } => {
+                let v = self.expr(value);
+                let v = self.present(v, value.span);
+                self.field(v, field, value.span)
+            }
+            ExprKind::Construct { record, fields } => self.construct(record, fields, e.span),
+            ExprKind::Missing => {
+                self.problem_help(
+                    "Say what kind of value is missing.",
+                    e.span,
+                    "write `missing as money`, `missing as text` and so on",
+                );
+                Val::unknown()
+            }
+            ExprKind::IsMissing { value, .. } => {
+                let v = self.expr(value);
+                if !matches!(v.ty, Ty::Maybe(_) | Ty::Unknown) {
+                    let shown = self.text(value.span);
+                    self.problem(
+                        format!("`{shown}` can never be missing, so there's nothing to check."),
+                        e.span,
+                    );
+                }
+                Val::of(Ty::YesNo)
+            }
+            ExprKind::OrElse { value, fallback } => {
+                let v = self.expr_raw(value);
+                let inner = match v.ty {
+                    Ty::Maybe(t) | Ty::Fallible(t) => match *t {
+                        // A failing formula that answers a missing value: `or else` covers both.
+                        Ty::Maybe(t) => *t,
+                        t => t,
+                    },
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.problem_help(
+                            format!(
+                                "`{}` is {} that can't be missing or fail, so `or else` isn't needed.",
+                                self.text(value.span),
+                                other.describe()
+                            ),
+                            e.span,
+                            "remove `or else …`",
+                        );
+                        other
+                    }
+                };
+                let f = self.expr_expecting(fallback, &inner);
+                let f = self.present(f, fallback.span);
+                if !accepts(&inner, &f) {
+                    self.problem(
+                        format!(
+                            "The fallback should be {}, but this is {}.",
+                            inner.describe(),
+                            f.ty.describe()
+                        ),
+                        fallback.span,
+                    );
+                }
+                let ty = match (&inner, f.ty.currency()) {
+                    (Ty::Unknown, _) => f.ty,
+                    // `missing as money or else 5 EUR` is in EUR.
+                    (t, Some(c)) if t.currency() == Some(&Currency::Input) => t.with_currency(c),
+                    _ => inner,
+                };
+                Val::exact(ty, max_places(v.places, f.places))
+            }
+            ExprKind::OrStop(value) => {
+                let v = self.expr_raw(value);
+                match v.ty {
+                    Ty::Maybe(t) | Ty::Fallible(t) => match *t {
+                        Ty::Maybe(t) => Val::exact(*t, v.places),
+                        t => Val::exact(t, v.places),
+                    },
+                    Ty::Unknown => v,
+                    other => {
+                        self.problem_help(
+                            format!(
+                                "`{}` is {} that can't be missing or fail, so `or stop` isn't needed.",
+                                self.text(value.span),
+                                other.describe()
+                            ),
+                            e.span,
+                            "remove `or stop`",
+                        );
+                        Val::exact(other, v.places)
+                    }
+                }
+            }
         }
+    }
+
+    fn field(&mut self, v: Val, field: &Name, span: Span) -> Val {
+        let (record, currency) = match v.ty {
+            Ty::Record { name, currency } => (name, currency),
+            Ty::Unknown => return Val::unknown(),
+            other => {
+                self.problem(
+                    format!(
+                        "Only records have fields, but `{}` is {}.",
+                        self.text(span),
+                        other.describe()
+                    ),
+                    field.span,
+                );
+                return Val::unknown();
+            }
+        };
+        let Some(def) = self.records.get(&record).cloned() else {
+            return Val::unknown();
+        };
+        match def.fields.iter().find(|f| f.name == field.text) {
+            Some(f) => {
+                let ty = match &currency {
+                    Some(c) => f.ty.with_currency(c),
+                    None => f.ty.clone(),
+                };
+                let places = match (f.decimals, &ty) {
+                    (Some(n), _) => Some(stored_places(&ty, n)),
+                    (None, Ty::Whole) => Some(0),
+                    _ => None,
+                };
+                Val::exact(ty, places)
+            }
+            None => {
+                let names: Vec<&str> = def.fields.iter().map(|f| f.name.as_str()).collect();
+                let help = match closest(&field.text, names.clone()) {
+                    Some(near) => format!("did you mean `{near}`?"),
+                    None => format!("its fields are {}", join(&names, "and")),
+                };
+                self.problem_help(
+                    format!("`{record}` has no field called `{}`.", field.text),
+                    field.span,
+                    help,
+                );
+                Val::unknown()
+            }
+        }
+    }
+
+    fn construct(&mut self, record: &Name, fields: &'p [(Name, Expr)], span: Span) -> Val {
+        let Some(def) = self.records.get(&record.text).cloned() else {
+            for (_, value) in fields {
+                self.expr(value);
+            }
+            if let Some((_, options)) = self.choices.get(&record.text) {
+                let example = options.first().cloned().unwrap_or_default();
+                self.problem_help(
+                    format!("`{}` is a choice, not a record.", record.text),
+                    record.span,
+                    format!("use one of its options, such as `{example}`"),
+                );
+            } else {
+                let candidates: Vec<&str> = self.records.keys().map(String::as_str).collect();
+                let help = match closest(&record.text, candidates) {
+                    Some(near) => format!("did you mean `{near}`?"),
+                    None => format!(
+                        "define it first with `record {} {{ field as kind; }}`",
+                        record.text
+                    ),
+                };
+                self.problem_help(
+                    format!("There's no record called `{}`.", record.text),
+                    record.span,
+                    help,
+                );
+            }
+            return Val::unknown();
+        };
+        let mut given = HashSet::new();
+        let mut currency: Option<Currency> = None;
+        let mut ok = true;
+        for (name, value) in fields {
+            let Some(f) = def.fields.iter().find(|f| f.name == name.text) else {
+                self.expr(value);
+                let names: Vec<&str> = def.fields.iter().map(|f| f.name.as_str()).collect();
+                let help = match closest(&name.text, names.clone()) {
+                    Some(near) => format!("did you mean `{near}`?"),
+                    None => format!("its fields are {}", join(&names, "and")),
+                };
+                self.problem_help(
+                    format!("`{}` has no field called `{}`.", record.text, name.text),
+                    name.span,
+                    help,
+                );
+                ok = false;
+                continue;
+            };
+            if !given.insert(name.text.clone()) {
+                self.expr(value);
+                self.problem(format!("`{}` is given twice.", name.text), name.span);
+                continue;
+            }
+            let v = self.expr_expecting(value, &f.ty);
+            if !accepts(&f.ty, &v) {
+                let mut d = Diagnostic::new(
+                    format!(
+                        "`{}` should be {}, but this is {}.",
+                        f.name,
+                        f.ty.describe(),
+                        v.ty.describe()
+                    ),
+                    value.span,
+                );
+                if f.ty == Ty::Percent && v.lit != Lit::No {
+                    d = d.with_help(format!("did you mean `{}%`?", self.text(value.span)));
+                }
+                self.error(d);
+                ok = false;
+                continue;
+            }
+            if let Some(n) = f.decimals {
+                self.check_places(&format!("`{}`", f.name), n, &f.ty, &v, value.span);
+            }
+            if f.ty.currency().is_some()
+                && let Some(c) = v.ty.currency()
+            {
+                match &currency {
+                    None => currency = Some(c.clone()),
+                    Some(first) if first != c => {
+                        self.problem_help(
+                            format!(
+                                "All money in one `{}` must be in the same currency, but this is in {} and an earlier field is in {}.",
+                                record.text,
+                                c.name(),
+                                first.name()
+                            ),
+                            value.span,
+                            "convert it first, with `convert … to … at …`",
+                        );
+                        ok = false;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let left: Vec<&str> = def
+            .fields
+            .iter()
+            .filter(|f| !given.contains(&f.name))
+            .map(|f| f.name.as_str())
+            .collect();
+        if !left.is_empty() {
+            self.problem_help(
+                format!(
+                    "This `{}` is missing {}: every field must be given.",
+                    record.text,
+                    join(&left, "and")
+                ),
+                span,
+                "if a field may be empty, declare it as `… or missing` and give it `missing`",
+            );
+            ok = false;
+        }
+        if !ok {
+            return Val::unknown();
+        }
+        let currency = match currency {
+            Some(c) => Some(c),
+            None if def.has_money => Some(Currency::Input),
+            None => None,
+        };
+        Val::of(Ty::Record {
+            name: record.text.clone(),
+            currency,
+        })
     }
 
     fn aggregate(&mut self, kind: Aggregate, list: Val, span: Span) -> Val {
@@ -1073,53 +1996,58 @@ impl<'p> Checker<'p> {
             Ty::List(t) => *t,
             Ty::Unknown => return Val::unknown(),
             other => {
-                self.error(Diagnostic::new(
+                self.problem(
                     format!(
                         "`{word} of` needs a list, but this is {}.",
                         other.describe()
                     ),
                     span,
-                ));
+                );
                 return Val::unknown();
             }
         };
         if kind == Aggregate::Count {
-            return Val::of(Ty::Whole);
+            return Val::exact(Ty::Whole, Some(0));
         }
-        match elem {
-            Ty::Whole if kind == Aggregate::Average => Val::of(Ty::Decimal),
-            Ty::Decimal
-            | Ty::Whole
-            | Ty::Approximate
-            | Ty::Money(_)
-            | Ty::Percent
-            | Ty::Unknown => Val::of(elem),
-            other => {
-                self.error(Diagnostic::new(
-                    format!(
-                        "`{word} of` works on numbers, money and percentages, but this is a list of {}.",
-                        other.plural()
-                    ),
-                    span,
-                ));
-                Val::unknown()
+        let ok = matches!(
+            elem,
+            Ty::Decimal | Ty::Whole | Ty::Approximate | Ty::Money(_) | Ty::Percent | Ty::Unknown
+        );
+        if !ok {
+            self.problem(
+                format!(
+                    "`{word} of` works on numbers, money and percentages, but this is a list of {}.",
+                    elem.plural()
+                ),
+                span,
+            );
+            return Val::unknown();
+        }
+        match kind {
+            Aggregate::Average => Val::of(if elem == Ty::Whole { Ty::Decimal } else { elem }),
+            // An empty list has no largest or smallest item.
+            Aggregate::Largest | Aggregate::Smallest => {
+                Val::exact(Ty::Maybe(Box::new(elem)), list.places)
             }
+            _ => Val::exact(elem, list.places),
         }
     }
 
-    fn convert_as(
-        &mut self,
-        v: Val,
-        vspan: Span,
-        target: &doll_syntax::ast::Type,
-        span: Span,
-    ) -> Val {
-        let to = Ty::from_type(target, &Currency::Input);
+    fn convert_as(&mut self, v: Val, vspan: Span, to: Ty, span: Span) -> Val {
         let shown = self.text(vspan);
-        let problem: Option<(String, Option<String>)> = match (&v.ty, &to) {
-            (Ty::Unknown, _) => None,
+        let target = match &to {
+            Ty::Maybe(t) => (**t).clone(),
+            t => t.clone(),
+        };
+        let from = match &v.ty {
+            Ty::Maybe(t) if matches!(to, Ty::Maybe(_)) => (**t).clone(),
+            t => t.clone(),
+        };
+        let problem: Option<(String, Option<String>)> = match (&from, &target) {
+            (Ty::Unknown, _) | (_, Ty::Unknown) => None,
             (a, b) if a == b => None,
             (Ty::Money(_), Ty::Money(_)) => None,
+            (Ty::Record { name: a, .. }, Ty::Record { name: b, .. }) if a == b => None,
             (a, b) if a.is_number() && b.is_number() => None,
             (Ty::Percent, Ty::Decimal) => None,
             (Ty::Money(_), Ty::Approximate) => Some((
@@ -1153,33 +2081,39 @@ impl<'p> Checker<'p> {
                 None,
             )),
         };
-        match problem {
-            None => Val::of(match (&v.ty, &to) {
-                (Ty::Money(c), Ty::Money(_)) => Ty::Money(c.clone()),
-                (Ty::Unknown, Ty::Money(_)) => Ty::Unknown,
-                _ => to,
-            }),
-            Some((message, help)) => {
-                let mut d = Diagnostic::new(message, span);
-                if let Some(h) = help {
-                    d = d.with_help(h);
-                }
-                self.error(d);
-                Val::unknown()
+        if let Some((message, help)) = problem {
+            let mut d = Diagnostic::new(message, span);
+            if let Some(h) = help {
+                d = d.with_help(h);
             }
+            self.error(d);
+            return Val::unknown();
         }
+        let result = match (&from, &target) {
+            (Ty::Money(_), Ty::Money(_)) | (Ty::Record { .. }, Ty::Record { .. }) => from.clone(),
+            _ => target.clone(),
+        };
+        let places = match &result {
+            Ty::Whole => Some(0),
+            Ty::Approximate => None,
+            _ => v.places,
+        };
+        let result = if let Ty::Maybe(_) = to {
+            Ty::Maybe(Box::new(result))
+        } else {
+            result
+        };
+        Val::exact(result, places)
     }
 
-    // ----- calculations -----
+    // ===== calculations =====
 
     /// Reports mixing approximate and exact numbers, pointing at the exact side.
     fn mix_error(&mut self, exact: Span, span: Span) {
-        self.error(
-            Diagnostic::new(
-                "You can't mix approximate and exact values without saying so.",
-                span,
-            )
-            .with_help(format!("write `({} as approximate)`", self.text(exact))),
+        self.problem_help(
+            "You can't mix approximate and exact values without saying so.",
+            span,
+            format!("write `({} as approximate)`", self.text(exact)),
         );
     }
 
@@ -1217,7 +2151,10 @@ impl<'p> Checker<'p> {
             _ => "raise",
         };
         for (v, s) in [(&l, ls), (&r, rs)] {
-            if matches!(v.ty, Ty::Text | Ty::YesNo | Ty::List(_)) {
+            if matches!(
+                v.ty,
+                Ty::Text | Ty::YesNo | Ty::List(_) | Ty::Record { .. } | Ty::Choice(_)
+            ) {
                 let mut d = Diagnostic::new(
                     format!(
                         "You can't {verb} {}: calculations work on numbers, money and percentages.",
@@ -1233,18 +2170,27 @@ impl<'p> Checker<'p> {
                     d = d.with_help(
                         "use `total of`, `average of` or `item … of` to work with a list",
                     );
+                } else if matches!(v.ty, Ty::Record { .. }) {
+                    d = d.with_help("use one of its fields, such as `account.balance`");
                 }
                 self.error(d);
                 return Val::unknown();
             }
         }
-        let ty = match op {
-            BinaryOp::Add | BinaryOp::Subtract => self.add_sub(op, (&l, ls), (&r, rs), span),
-            BinaryOp::Multiply => self.multiply((&l, ls), (&r, rs), span),
-            BinaryOp::Divide => self.divide((&l, ls), (&r, rs), span),
-            _ => self.power((&l, ls), (&r, rs), span),
+        let (ty, places) = match op {
+            BinaryOp::Add | BinaryOp::Subtract => (
+                self.add_sub(op, (&l, ls), (&r, rs), span),
+                max_places(l.places, r.places),
+            ),
+            BinaryOp::Multiply => (
+                self.multiply((&l, ls), (&r, rs), span),
+                sum_places(l.places, r.places),
+            ),
+            BinaryOp::Divide => (self.divide((&l, ls), (&r, rs), span), None),
+            _ => (self.power((&l, ls), (&r, rs), span), None),
         };
-        Val::of(ty)
+        let places = if ty == Ty::Whole { Some(0) } else { places };
+        Val::exact(ty, places)
     }
 
     /// Reports money mixed with a plain number in `+`, `-` or a comparison.
@@ -1274,10 +2220,14 @@ impl<'p> Checker<'p> {
 
     fn currency_mismatch(&mut self, a: &Currency, message: String, rs: Span, span: Span) {
         let shown = self.text(rs);
-        self.error(Diagnostic::new(message, span).with_help(format!(
-            "convert one of them first, such as `convert {shown} to {} at rate`",
-            a.name()
-        )));
+        self.problem_help(
+            message,
+            span,
+            format!(
+                "convert one of them first, such as `convert {shown} to {} at rate`",
+                a.name()
+            ),
+        );
     }
 
     fn add_sub(
@@ -1330,23 +2280,22 @@ impl<'p> Checker<'p> {
     fn multiply(&mut self, (l, ls): (&Val, Span), (r, rs): (&Val, Span), span: Span) -> Ty {
         match (&l.ty, &r.ty) {
             (Ty::Money(_), Ty::Money(_)) => {
-                self.error(
-                    Diagnostic::new("Multiplying money by money has no meaning.", span)
-                        .with_help("to use the number in an amount, write `value of …`"),
+                self.problem_help(
+                    "Multiplying money by money has no meaning.",
+                    span,
+                    "to use the number in an amount, write `value of …`",
                 );
                 Ty::Unknown
             }
             (Ty::Money(_), Ty::Approximate) | (Ty::Approximate, Ty::Money(_)) => {
                 let money = if matches!(l.ty, Ty::Money(_)) { ls } else { rs };
-                self.error(
-                    Diagnostic::new(
-                        "Money must stay exact, so it can't be multiplied by an approximate number.",
-                        span,
-                    )
-                    .with_help(format!(
+                self.problem_help(
+                    "Money must stay exact, so it can't be multiplied by an approximate number.",
+                    span,
+                    format!(
                         "to use it in a model, write `value of {} as approximate`",
                         self.text(money)
-                    )),
+                    ),
                 );
                 Ty::Unknown
             }
@@ -1377,24 +2326,22 @@ impl<'p> Checker<'p> {
                 Ty::Unknown
             }
             (Ty::Money(_), Ty::Approximate) => {
-                self.error(
-                    Diagnostic::new(
-                        "Money must stay exact, so it can't be divided by an approximate number.",
-                        span,
-                    )
-                    .with_help(format!(
+                self.problem_help(
+                    "Money must stay exact, so it can't be divided by an approximate number.",
+                    span,
+                    format!(
                         "to use it in a model, write `value of {} as approximate`",
                         self.text(ls)
-                    )),
+                    ),
                 );
                 Ty::Unknown
             }
             (Ty::Money(c), _) => Ty::Money(c.clone()),
             (_, Ty::Money(_)) => {
-                self.error(Diagnostic::new(
+                self.problem(
                     format!("You can't divide {} by money.", l.ty.describe()),
                     span,
-                ));
+                );
                 Ty::Unknown
             }
             (Ty::Percent, Ty::Percent) => Ty::Decimal,
@@ -1479,31 +2426,113 @@ impl<'p> Checker<'p> {
             (a, b) if a.is_number() && b.is_number() => {
                 self.numbers((&l, ls), (&r, rs), span);
             }
+            (Ty::Choice(a), Ty::Choice(b)) => {
+                if a != b {
+                    self.problem(
+                        format!("You can't compare a `{a}` option with a `{b}` option."),
+                        span,
+                    );
+                } else if !equality {
+                    self.problem(
+                        format!(
+                            "The options of `{a}` have no order; only `==` and `!=` work on them."
+                        ),
+                        span,
+                    );
+                }
+            }
             (Ty::Text, Ty::Text) | (Ty::YesNo, Ty::YesNo) => {
                 if !equality {
-                    self.error(Diagnostic::new(
+                    self.problem(
                         format!(
                             "Only `==` and `!=` work on {}; `{}` needs numbers, money or percentages.",
                             l.ty.plural(),
                             op.symbol()
                         ),
                         span,
-                    ));
+                    );
                 }
             }
             (Ty::List(_), _) | (_, Ty::List(_)) => {
-                self.error(
-                    Diagnostic::new("Lists can't be compared directly.", span)
-                        .with_help("compare their items, or `total of` them"),
+                self.problem_help(
+                    "Lists can't be compared directly.",
+                    span,
+                    "compare their items, or `total of` them",
+                );
+            }
+            (Ty::Record { .. }, _) | (_, Ty::Record { .. }) => {
+                self.problem_help(
+                    "Records can't be compared directly.",
+                    span,
+                    "compare their fields, such as `a.balance == b.balance`",
                 );
             }
             (a, b) => {
-                self.error(Diagnostic::new(
+                self.problem(
                     format!("You can't compare {} with {}.", a.describe(), b.describe()),
                     span,
-                ));
+                );
             }
         }
+    }
+}
+
+/// Whether a record holds money, directly or through other records.
+fn record_has_money(name: &str, records: &RecordAsts<'_>, visiting: &mut HashSet<String>) -> bool {
+    if !visiting.insert(name.to_string()) {
+        return false;
+    }
+    let Some((_, fields)) = records.iter().find(|(n, _)| n.text == name) else {
+        return false;
+    };
+    fields
+        .iter()
+        .any(|f| type_has_money(&f.ty.kind, records, visiting))
+}
+
+fn type_has_money(
+    kind: &TypeKind,
+    records: &RecordAsts<'_>,
+    visiting: &mut HashSet<String>,
+) -> bool {
+    match kind {
+        TypeKind::Money => true,
+        TypeKind::List(t) | TypeKind::Maybe(t) => type_has_money(&t.kind, records, visiting),
+        TypeKind::Named(n) => record_has_money(n, records, visiting),
+        _ => false,
+    }
+}
+
+/// Names known to be present when `condition` is `when`.
+fn narrowing(condition: &Expr, when: bool) -> Vec<String> {
+    match &condition.kind {
+        ExprKind::IsMissing { value, negated } if *negated == when => match &value.kind {
+            ExprKind::Name(n) => vec![n.clone()],
+            _ => Vec::new(),
+        },
+        ExprKind::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } if when => {
+            let mut names = narrowing(left, true);
+            names.extend(narrowing(right, true));
+            names
+        }
+        ExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } if !when => {
+            let mut names = narrowing(left, false);
+            names.extend(narrowing(right, false));
+            names
+        }
+        ExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => narrowing(operand, !when),
+        _ => Vec::new(),
     }
 }
 
@@ -1513,13 +2542,66 @@ fn accepts(expected: &Ty, v: &Val) -> bool {
         (Ty::Unknown, _) | (_, Ty::Unknown) => true,
         (a, b) if a == b => true,
         (Ty::Money(Currency::Input), Ty::Money(_)) => true,
+        (
+            Ty::Record {
+                name: a,
+                currency: Some(Currency::Input),
+            },
+            Ty::Record { name: b, .. },
+        ) => a == b,
         // Whole numbers become decimals exactly.
         (Ty::Decimal, Ty::Whole) => true,
         // Written numbers take whatever kind is needed.
         (Ty::Whole, Ty::Decimal) => v.lit == Lit::Int,
         (Ty::Approximate, Ty::Decimal | Ty::Whole) => v.lit != Lit::No,
         (Ty::List(a), Ty::List(b)) => accepts(a, &Val::of((**b).clone())),
+        (Ty::Maybe(a), Ty::Maybe(b)) => accepts(
+            a,
+            &Val {
+                ty: (**b).clone(),
+                ..v.clone()
+            },
+        ),
+        (Ty::Maybe(a), _) => accepts(a, v),
         _ => false,
+    }
+}
+
+/// The kind that covers two answers of a formula, if there is one.
+fn unify(a: &Ty, b: &Ty) -> Option<Ty> {
+    match (a, b) {
+        (a, b) if a == b => Some(a.clone()),
+        (Ty::Unknown, t) | (t, Ty::Unknown) => Some(t.clone()),
+        (Ty::Whole, Ty::Decimal) | (Ty::Decimal, Ty::Whole) => Some(Ty::Decimal),
+        (Ty::Maybe(a), Ty::Maybe(b)) => Some(Ty::Maybe(Box::new(unify(a, b)?))),
+        (Ty::Maybe(a), t) | (t, Ty::Maybe(a)) => Some(Ty::Maybe(Box::new(unify(a, t)?))),
+        _ => None,
+    }
+}
+
+/// Decimal places in the smallest unit of a currency (ISO 4217).
+fn minor_units(currency: &str) -> u32 {
+    match currency {
+        "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX"
+        | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
+}
+
+fn is_simple_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
+/// "`a`", "`a` and `b`", "`a`, `b` and `c`" (or with "or").
+fn join(items: &[&str], word: &str) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("`{i}`")).collect();
+    match quoted.len() {
+        0 => String::new(),
+        1 => quoted[0].clone(),
+        n => format!("{} {word} {}", quoted[..n - 1].join(", "), quoted[n - 1]),
     }
 }
 
@@ -1529,6 +2611,18 @@ fn capitalise(s: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// The candidate closest to `text`, if one is close enough to be a typing mistake.
+fn closest<'a>(text: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let limit = if text.len() <= 3 { 1 } else { 2 };
+    candidates
+        .into_iter()
+        .filter(|n| *n != text)
+        .map(|n| (edit_distance(text, n), n))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+        .map(|(_, n)| n.to_string())
 }
 
 /// The number of single-character edits that turn `a` into `b`.

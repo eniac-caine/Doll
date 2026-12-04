@@ -16,6 +16,29 @@ pub enum Value {
     Text(Rc<str>),
     YesNo(bool),
     List(Rc<Vec<Value>>),
+    Record(Rc<Record>),
+    /// An option of a choice, by name.
+    Choice(Rc<str>),
+    Missing,
+    /// The reason a formula gave with `fail`. It never outlives the `or else` or
+    /// `or stop` that handles it.
+    Failed(Rc<str>),
+}
+
+#[derive(Debug)]
+pub struct Record {
+    pub name: Rc<str>,
+    /// In the order the record declares them.
+    pub fields: Vec<(Rc<str>, Value)>,
+}
+
+impl Record {
+    pub fn get(&self, field: &str) -> Option<&Value> {
+        self.fields
+            .iter()
+            .find(|(name, _)| &**name == field)
+            .map(|(_, v)| v)
+    }
 }
 
 /// Decimal places in the smallest unit of a currency (ISO 4217): cents for most,
@@ -50,6 +73,24 @@ impl fmt::Display for Value {
                 }
                 Ok(())
             }
+            // Written the way it is made: `Account with id "SB-1001", balance 10000.00 USD`.
+            Value::Record(r) => {
+                write!(f, "{} with ", r.name)?;
+                for (i, (name, value)) in r.fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match value {
+                        Value::Text(t) => write!(f, "{name} {t:?}")?,
+                        Value::List(_) | Value::Record(_) => write!(f, "{name} ({value})")?,
+                        other => write!(f, "{name} {other}")?,
+                    }
+                }
+                Ok(())
+            }
+            Value::Choice(option) => write!(f, "{option}"),
+            Value::Missing => write!(f, "missing"),
+            Value::Failed(reason) => write!(f, "failed: {reason}"),
         }
     }
 }

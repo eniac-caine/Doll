@@ -1,13 +1,12 @@
 //! The kinds of value a Doll program works with.
 
-use doll_syntax::ast::{Type, TypeKind};
-
 /// The currency of an amount of money.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Currency {
     /// A currency written in the program, such as `USD`.
     Code(String),
-    /// The currency of a formula's `money` inputs: whatever the caller passes in.
+    /// The currency of a formula's `money` inputs or a record's money fields: whatever
+    /// the caller or maker passes in.
     Input,
 }
 
@@ -31,26 +30,24 @@ pub enum Ty {
     Text,
     YesNo,
     List(Box<Ty>),
+    /// A record. All its money shares one currency, carried here.
+    Record {
+        name: String,
+        currency: Option<Currency>,
+    },
+    /// An option of a choice.
+    Choice(String),
+    /// A value that might be missing.
+    Maybe(Box<Ty>),
+    /// The answer of a formula that can fail. It must be handled with `or else` or
+    /// `or stop` straight away.
+    Fallible(Box<Ty>),
     /// Not known: a formula input without a declared kind, or the result of a
     /// calculation that already has a reported problem. Never causes a second report.
     Unknown,
 }
 
 impl Ty {
-    /// The kind written in a program, such as `money` or `list of percent`.
-    pub fn from_type(ty: &Type, currency: &Currency) -> Ty {
-        match &ty.kind {
-            TypeKind::Decimal => Ty::Decimal,
-            TypeKind::Whole => Ty::Whole,
-            TypeKind::Approximate => Ty::Approximate,
-            TypeKind::Money => Ty::Money(currency.clone()),
-            TypeKind::Percent => Ty::Percent,
-            TypeKind::Text => Ty::Text,
-            TypeKind::YesNo => Ty::YesNo,
-            TypeKind::List(inner) => Ty::List(Box::new(Ty::from_type(inner, currency))),
-        }
-    }
-
     /// A phrase for messages, such as "an amount in USD".
     pub fn describe(&self) -> String {
         match self {
@@ -63,6 +60,14 @@ impl Ty {
             Ty::Text => "text".into(),
             Ty::YesNo => "yes or no".into(),
             Ty::List(t) => format!("a list of {}", t.plural()),
+            Ty::Record {
+                name,
+                currency: Some(Currency::Code(c)),
+            } => format!("a `{name}` record in {c}"),
+            Ty::Record { name, .. } => format!("a `{name}` record"),
+            Ty::Choice(name) => format!("a `{name}` option"),
+            Ty::Maybe(t) => format!("{} that might be missing", t.describe()),
+            Ty::Fallible(t) => format!("{} from a formula that can fail", t.describe()),
             Ty::Unknown => "a value".into(),
         }
     }
@@ -79,6 +84,10 @@ impl Ty {
             Ty::Text => "texts".into(),
             Ty::YesNo => "yes or no values".into(),
             Ty::List(t) => format!("lists of {}", t.plural()),
+            Ty::Record { name, .. } => format!("`{name}` records"),
+            Ty::Choice(name) => format!("`{name}` options"),
+            Ty::Maybe(t) => format!("{} that might be missing", t.plural()),
+            Ty::Fallible(t) => format!("{} from formulas that can fail", t.plural()),
             Ty::Unknown => "values".into(),
         }
     }
@@ -91,16 +100,25 @@ impl Ty {
     pub fn with_currency(&self, currency: &Currency) -> Ty {
         match self {
             Ty::Money(Currency::Input) => Ty::Money(currency.clone()),
+            Ty::Record {
+                name,
+                currency: Some(Currency::Input),
+            } => Ty::Record {
+                name: name.clone(),
+                currency: Some(currency.clone()),
+            },
             Ty::List(t) => Ty::List(Box::new(t.with_currency(currency))),
+            Ty::Maybe(t) => Ty::Maybe(Box::new(t.with_currency(currency))),
             other => other.clone(),
         }
     }
 
-    /// The currency of money, or of a list of money.
+    /// The currency of money, or of a record, list or missing value holding money.
     pub fn currency(&self) -> Option<&Currency> {
         match self {
             Ty::Money(c) => Some(c),
-            Ty::List(t) => t.currency(),
+            Ty::Record { currency, .. } => currency.as_ref(),
+            Ty::List(t) | Ty::Maybe(t) => t.currency(),
             _ => None,
         }
     }

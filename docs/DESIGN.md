@@ -1098,7 +1098,7 @@ The same `.doll` file is used both ways:
 
 ```
 doll run   model.doll     # see results now (learning and research)
-doll build model.doll     # make a fast native program (production)
+doll build model.doll     # make a standalone program (production)
 doll check model.doll     # only look for problems
 doll test  model.doll     # run the tests
 ```
@@ -1362,12 +1362,12 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 
 | Version | Adds |
 |---|---|
-| **0.1** | `decimal`, `whole`, `approximate`, money, percent, text, yes/no, lists, `is` / `starts at`, calculations, rounding, `if`, `check`, `repeat`, `for each`, formulas, `show`, plain-English errors; `doll run` and `doll check` |
-| 0.2 | `doll build` to native programs through LLVM; records, choices, `with N decimals`, `missing`, `fail` |
+| **0.1** ✓ | `decimal`, `whole`, `approximate`, money, percent, text, yes/no, lists, `is` / `starts at`, calculations, rounding, `if`, `check`, `repeat`, `for each`, formulas, `show`, plain-English errors; `doll run` and `doll check` |
+| **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs that carry the checked program and the Doll runtime |
 | 0.3 | Modules (`use`, `shared`, `as`), dates, `test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
 | 0.4 | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
 | 0.5 | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`; reading Excel, CSV and database data: `sales are read from "sales.xlsx";` |
-| 0.6 | Parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
+| 0.6 | `doll build` compiles to native code through LLVM; parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
 | 0.7 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
 | Later | Public package registry, optimisation with several variables, complex numbers and a public FFT |
 | 1.0 | Frozen language, full test suite, published speed comparisons with C++, Rust, Java and COBOL |
