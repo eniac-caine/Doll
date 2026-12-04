@@ -1,8 +1,11 @@
 # Doll
 
-**The programming language for the finance world.**
+**A compiled, statically typed programming language for financial software.**
 
-Exact like COBOL. Safe like Rust. Fast like C++. Readable like plain English.
+Doll makes exact decimal arithmetic the default and checks currencies and percentages
+when a program compiles. It guarantees memory safety without a garbage collector.
+Its syntax uses plain English keywords, statements end with `;`, and blocks go in `{ }`.
+The compiler is written in Rust and generates native code through LLVM.
 
 ```doll
 price is 19.99 USD;
@@ -18,81 +21,195 @@ if total > 50 USD {
 show "Total:", total;     // Total: 64.77 USD
 ```
 
-> **Status:** design stage. The language design is complete
-> ([docs/DESIGN.md](docs/DESIGN.md)); work on the compiler is starting.
-> Code examples in this README show how Doll *will* work.
+> **Status:** design stage. The language is fully specified in
+> [docs/DESIGN.md](docs/DESIGN.md), and work on the compiler is starting.
+> The examples below show how Doll *will* behave.
 
 ---
 
-## Why Doll?
+## Contents
 
-Finance runs on arithmetic, and most programming languages make that arithmetic easy to get wrong:
-
-| Problem | In most languages | In Doll |
-|---|---|---|
-| Inexact numbers | `0.1 + 0.2` gives `0.30000000000000004` | Exact decimals by default |
-| Mixed currencies | Dollars added to euros without warning | Compile error |
-| Rate mix-ups | `8` used where `8%` was meant | `8` and `8%` are different things |
-| Silent overflow | A total quietly wraps around | The program stops with a clear message |
-| Hidden rounding | Pennies disappear somewhere | Rounding only happens where you write `round` |
-| Ignored errors and null | Crashes and silent failures | No null; every failure must be handled |
-| Memory bugs | Common in C and C++ systems | Impossible: Rust-level safety, no garbage collector |
-| Research ≠ production | Python prototype rewritten in C++ | The same Doll code runs in both |
-
-## Who it's for
-
-Banks, insurers, payment companies, exchanges, HFT firms, quant funds, asset managers,
-accountants, auditors, regulators, and commerce students learning finance.
-
-**Easy at the start, powerful when needed.** A student only ever sees the simple parts.
-Experts ask for extra power, such as fast number kinds or `realtime` formulas, only when they need it.
+- [The language at a glance](#the-language-at-a-glance)
+- [Program structure](#program-structure)
+- [Values and names](#values-and-names)
+- [Types](#types)
+- [Numbers](#numbers)
+- [Arithmetic, units and rounding](#arithmetic-units-and-rounding)
+- [Control flow](#control-flow)
+- [Formulas](#formulas)
+- [Records and choices](#records-and-choices)
+- [Missing values and failures](#missing-values-and-failures)
+- [Dates](#dates)
+- [Standard library](#standard-library)
+- [Files and tests](#files-and-tests)
+- [Safety model](#safety-model)
+- [Deliberately left out](#deliberately-left-out)
+- [How Doll is compiled](#how-doll-is-compiled)
+- [Tooling](#tooling)
+- [Keywords](#keywords)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
 
 ---
 
-## A quick tour
+## The language at a glance
 
-### Values
+| Property | Doll |
+|---|---|
+| Paradigm | Imperative, with side-effect-free formulas |
+| Typing | Static, strong, inferred. Type annotations (`as`) are optional. |
+| Default number | Exact decimal: IEEE 754 decimal128, 34 significant digits |
+| Units | Currency and percent are part of the type and checked at compile time |
+| Mutability | Immutable by default; changing a value has to be declared |
+| Memory | Value semantics, single ownership, memory freed as soon as it's no longer used, no garbage collector |
+| Absence and errors | No null (`missing`), no exceptions (`fail`); both must be handled |
+| Termination | Every program terminates: no `while` loops, no recursion |
+| Determinism | The same program gives the same result on every machine |
+| Execution | `doll run` runs a program straight away; `doll build` compiles a native binary through LLVM. Both behave identically. |
+| Source files | `.doll`, UTF-8 |
+
+---
+
+## Program structure
+
+A Doll program is a sequence of statements, run from top to bottom. There is no
+required `main` function.
+
+- Every statement ends with `;`.
+- Blocks are enclosed in `{ }`.
+- Comments start with `//`.
+- Names use letters, digits and `_`, such as `monthly_rate` or `loan2`.
+- Underscores can separate digits in numbers: `1_000_000`.
+
+---
+
+## Values and names
 
 ```doll
-price is 19.99 USD;              // "is": never changes
-balance starts at 1000 EUR;      // "starts at": can change
+rate is 6%;                       // "is": an immutable binding
+balance starts at 1000 EUR;       // "starts at": a mutable binding
 
-add 250 EUR to balance;
-balance becomes balance - 20 EUR;
+balance becomes balance * 1.01;   // reassignment
+add 250 EUR to balance;           // compound update
+subtract 20 EUR from balance;
 
-payments are 1200 USD, 950 USD, 1430 USD;     // a list
+payments are 1200 USD, 950 USD, 1430 USD;   // a list
+first is item 1 of payments;                // list positions start at 1
 ```
 
-### Three kinds of number
+A name bound with `is` can never change. Only names bound with `starts at` can be
+reassigned, and only with `becomes`, `add … to` or `subtract … from`.
 
-| Kind | For | Exact? |
-|---|---|---|
-| `decimal` (default) | Money, rates, everyday calculations | ✅ IEEE decimal128, 34 digits |
-| `whole` | Counts, share quantities, prices in ticks | ✅ 64-bit integer, fastest |
-| `approximate` | Simulations, statistics, models | ≈ 64-bit float, hardware speed |
+`is` binds a name and `==` compares values; the two are never confused.
+
+---
+
+## Types
+
+Doll infers every type. You can state one with `as`, for example on formula inputs.
+
+| Type | Literal or form |
+|---|---|
+| `decimal` | `42`, `0.5`, `1_000_000` |
+| `whole` | `42 as whole` |
+| `approximate` | `0.2 as approximate` |
+| money | `19.99 USD`, `500 EUR`, `1000 JPY`: a decimal with an ISO 4217 currency |
+| percent | `8%`, `0.25%`: always exact |
+| text | `"Invoice 1042"` |
+| yes / no | `yes`, `no` |
+| date | `2026-12-03` |
+| list | `10 USD, 20 USD, 30 USD` |
+| record | a named group of fields (see [Records](#records-and-choices)) |
+| choice | one of a fixed set of options |
+
+---
+
+## Numbers
+
+Doll has exactly three number kinds:
+
+| Kind | Representation | Exact | Use |
+|---|---|---|---|
+| `decimal` (default) | IEEE 754 decimal128: 34 digits, range about 10⁻⁶¹⁴³ to 10⁶¹⁴⁴ | Yes | Money, rates, general arithmetic |
+| `whole` | 64-bit signed integer, overflow-checked | Yes | Counts, quantities, prices in ticks |
+| `approximate` | IEEE 754 binary64 in strict mode | No | Simulation, statistics, models |
 
 ```doll
 a is 0.1;
-show a + 0.2;                    // 0.3, exactly
+show a + 0.2;                     // 0.3, exactly
 
 shares is 1_500 as whole;
 volatility is 0.2 as approximate;
 ```
 
-Money is always exact. It can never be `approximate`.
+**Conversion rules**
 
-### Fixed decimal places, as in COBOL
+- `whole` converts to `decimal` automatically. Every other conversion is written with `as`.
+- A plain number literal takes the kind its context expects.
+- Dividing a `whole` by a `whole` gives a `decimal`. Use `quotient` and `remainder` for
+  integer division.
+- Money and percent can never be `approximate`. To take the plain number out of a money
+  amount, write `value of price as approximate`.
+- An `approximate` result that is NaN or infinity stops the program.
+
+**Fixed decimal places, as in COBOL.** You can give a value a fixed number of decimal
+places. Assigning it a result with more places is a compile error unless you round:
 
 ```doll
 balance starts at 0 USD with 2 decimals;
 
-balance becomes round balance * 1.0035 to 2 decimals;   // rounding is required
+balance becomes round balance * 1.0035 to 2 decimals;
 ```
 
-### Decisions and repeating
+---
+
+## Arithmetic, units and rounding
+
+The operators are `+ - * / ^` and brackets. The type checker follows units:
+
+| Expression | Result |
+|---|---|
+| `10 USD + 5 USD` | `15.00 USD` |
+| `100 USD * 8%` | `8.00 USD` |
+| `100 USD / 4` | `25.00 USD` |
+| `50 USD / 200 USD` | `0.25` (a decimal) |
+| `1 + 8%` | `1.08` |
+| `10 USD + 5 EUR` | **compile error:** different currencies |
+| `10 USD * 5 USD` | **compile error:** money × money has no meaning |
+| `10 USD + 5` | **compile error:** write `5 USD` |
+
+Currency conversion, rounding and splitting are written out explicitly:
 
 ```doll
-check score {
+in_euros is convert 100 USD to EUR at 0.92;       // 92.00 EUR
+
+fee is round amount * 0.25% to 2 decimals;           // banker's rounding (default)
+fee is round half up amount * 0.25% to 2 decimals;
+fee is round up amount * 0.25% to 2 decimals;
+fee is round down amount * 0.25% to 2 decimals;
+
+shares are split 100 USD into 3;     // 33.34 USD, 33.33 USD, 33.33 USD
+```
+
+Doll never rounds unless you write `round`. If a value declared `with N decimals` would
+lose digits, the program won't compile.
+
+---
+
+## Control flow
+
+Comparisons use `> < >= <= == !=`, and logic uses `and`, `or` and `not`.
+
+```doll
+if balance < 0 USD {
+    show "Overdrawn";
+} otherwise if balance < 100 USD {
+    show "Low balance";
+} otherwise {
+    show "OK";
+}
+
+check score {                          // pattern matching, with ranges
     when 750 to 900 { show "Excellent"; }
     when 650 to 749 { show "Good"; }
     otherwise       { show "Needs review"; }
@@ -102,12 +219,23 @@ repeat 12 times {
     add balance * 0.5% to balance;
 }
 
+for each month from 1 to 12 {
+    show month;
+}
+
 for each payment in payments {
     show payment;
 }
 ```
 
-### Formulas
+All loops are bounded. Doll has no `while` loop and no recursion, so every program terminates.
+
+---
+
+## Formulas
+
+Formulas are Doll's functions. They take inputs, `answer` a result, and can't change
+anything outside themselves.
 
 ```doll
 formula monthly_payment(loan as money, yearly_rate as percent, months as whole) {
@@ -119,27 +247,118 @@ formula monthly_payment(loan as money, yearly_rate as percent, months as whole) 
 payment is monthly_payment(200_000 USD, 6%, 360);    // 1199.10 USD
 ```
 
-### Records, choices and no null
+A `realtime formula` is checked at compile time never to allocate memory or block.
+Trading systems use it for code with strict latency requirements.
+
+---
+
+## Records and choices
 
 ```doll
-choice LoanStatus is active, closed, defaulted;
+choice LoanStatus is active, closed, defaulted;      // an enum
 
-record Loan {
+record Loan {                                        // a struct
     customer as text;
     amount as money with 2 decimals;
     status as LoanStatus;
 }
 
-check loan.status {                          // every option must be handled
+loan is Loan with customer "A. Shah", amount 25_000 USD, status active;
+
+check loan.status {                  // must cover every option, or it won't compile
     when active    { show "Collect payment"; }
     when closed    { show "Nothing to do"; }
     when defaulted { show "Send to recovery"; }
 }
-
-best is largest of sales or else 0 EUR;      // values that may be missing must be handled
 ```
 
-### Errors in plain English
+---
+
+## Missing values and failures
+
+Doll has no null and no exceptions. Both cases are part of the type, and the compiler
+rejects code that ignores them.
+
+```doll
+best is largest of sales or else 0 EUR;      // "largest of" an empty list is missing
+
+formula monthly_rate(yearly as percent) {
+    if yearly < 0% {
+        fail "A rate can't be negative";
+    }
+    answer yearly / 12;
+}
+
+r is monthly_rate(input_rate) or else 0%;    // handle the failure with a fallback
+r is monthly_rate(input_rate) or stop;       // or stop the program with the reason
+```
+
+`missing` corresponds to Rust's `Option`, and `fail` to `Result`.
+
+---
+
+## Dates
+
+```doll
+invoice_date is 2026-12-03;
+due_date is 30 days after invoice_date;          // 2027-01-02
+late is days between due_date and 2027-01-15;    // 13
+```
+
+Doll also provides `months`, `years`, `before`, `today` and `is business day`.
+
+---
+
+## Standard library
+
+| Area | Examples |
+|---|---|
+| Aggregates | `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of` |
+| Statistics | `standard deviation of`, `variance of`, `percentile`, `correlation`, `regression` |
+| Finance | `pmt`, `pv`, `fv`, `npv`, `irr`, `xnpv`, `xirr`, `compound` |
+| Maths | `sqrt`, `abs`, `power`, `exp`, `log`, `min`, `max`, `quotient`, `remainder` |
+| Random numbers | `random with seed`, `next normal from`, `next uniform from` (seeded, reproducible) |
+| Planned | Bonds, derivatives (`black_scholes` and the Greeks), risk (`volatility`, `sharpe`, `value_at_risk`) |
+
+Every maths function works on both `decimal`, exact to 34 digits, and `approximate`, at hardware speed.
+
+---
+
+## Files and tests
+
+```doll
+use "tax_rules.doll";                 // import formulas, records and choices
+
+test "loan payment matches the bank's figure" {
+    expect monthly_payment(200_000 USD, 6%, 360) == 1199.10 USD;
+}
+```
+
+---
+
+## Safety model
+
+Doll provides the guarantees Rust is known for. The compiler does the work, so the
+programmer never handles ownership, borrowing or lifetimes:
+
+| Guarantee | How Doll provides it |
+|---|---|
+| Memory safety | Value semantics and single ownership. No pointers or references are exposed, so no borrow checker is needed. |
+| No garbage collector | Each value is freed when its owner goes out of scope |
+| No data races | No shared mutable state; formulas are side-effect free |
+| No null | `missing`, which must be handled |
+| No unchecked errors | `fail`, which must be handled with `or else` or `or stop` |
+| Exhaustive matching | `check` on a `choice` must cover every option |
+| No silent overflow | Overflow, division by zero and out-of-range list positions stop the program |
+| No undefined behaviour | There is no `unsafe` |
+
+Doll also adds checks that Rust doesn't have:
+- currency and percent checking
+- no silent loss of decimal places
+- guaranteed termination
+- `realtime` checks against allocation and blocking
+
+Errors are reported in plain English with the location and a suggested fix:
 
 ```
 Problem on line 7 of shop.doll:
@@ -154,60 +373,96 @@ Problem on line 7 of shop.doll:
 
 ---
 
-## Safety without the hard parts
+## Deliberately left out
 
-Doll gives the guarantees Rust is known for, and the compiler handles the difficult parts:
-
-- **Memory safety** without a garbage collector, and with no ownership rules for users to learn
-- **Immutable by default**: only values that `start at` something can change
-- **No null**: possibly missing values must be checked (`missing`, `or else`)
-- **No exceptions**: failures must be handled (`fail`, `or else`, `or stop`)
-- **Every case handled**: `check` must cover every option of a `choice`
-- **Overflow and bounds checks** on every operation
-- **No undefined behaviour** and no `unsafe` escape hatch
-- **Every program finishes**: no endless loops
-- **Same result on every machine**, in research and in production
+| Not in Doll | Why |
+|---|---|
+| Many integer and float types | Three number kinds; the compiler chooses storage |
+| Null, exceptions | Replaced by `missing` and `fail` |
+| Pointers, manual memory, `unsafe` | Memory is managed by the compiler |
+| Classes and inheritance | Records and formulas are enough |
+| `while` loops, recursion | Every program must terminate |
+| Global mutable state, macros | Too easy to misuse |
 
 ---
 
-## Tooling (planned)
+## How Doll is compiled
 
 ```
-doll run   model.doll     # run now: learning and research
-doll build model.doll     # build a fast native program: production
-doll check model.doll     # look for problems only
-doll test  model.doll     # run the built-in tests
+source (.doll)
+  → lexer → parser → name checker
+  → kind checker     types, number kinds, currencies, percents, decimal places,
+                     missing values, failures
+  → safety checker   exhaustive checks, termination, realtime rules
+  → Doll IR → LLVM IR → native binary
 ```
 
-The compiler is written in **Rust** and generates native code through **LLVM**.
+| Doll type | Runtime representation |
+|---|---|
+| `decimal`, percent | IEEE 754 decimal128 (BID encoding) |
+| money | a `decimal`; the currency exists only at compile time, at zero runtime cost |
+| `whole` | 64-bit integer with LLVM overflow-checked operations |
+| `approximate` | binary64, strict mode, correctly rounded maths functions |
+| date | 32-bit day count |
+| record | fields stored side by side |
+| choice | small integer tag |
+
+---
+
+## Tooling
+
+```
+doll run   model.doll     # compile and run straight away
+doll build model.doll     # build an optimised native binary
+doll check model.doll     # type-check and report problems only
+doll test  model.doll     # run the tests in the file
+```
+
+---
+
+## Keywords
+
+| Purpose | Words |
+|---|---|
+| Values | `is` `are` `starts at` `becomes` `add … to` `subtract … from` |
+| Number kinds | `decimal` `whole` `approximate` `as` `with … decimals` `value of` |
+| Decisions | `if` `otherwise` `check` `when` |
+| Logic | `and` `or` `not` `yes` `no` |
+| Loops | `repeat … times` `for each … from … to` `for each … in` |
+| Formulas | `formula` `answer` `fail` `or else` `or stop` `realtime` |
+| Types | `record` `with` `choice` `missing` |
+| Money | `convert … to … at` `split … into` `round` `half up` `up` `down` `to … decimals` |
+| Lists | `item … of` `total of` `average of` `largest of` `smallest of` `count of` |
+| Dates | `days` `months` `years` `after` `before` `between` `today` |
+| Files, tests, output | `use` `test` `expect` `show` |
+
+The full specification, including every rule, example and design decision, is in
+[**docs/DESIGN.md**](docs/DESIGN.md).
+
+---
 
 ## Roadmap
 
 | Version | Adds |
 |---|---|
-| **0.1** | Core language: three number kinds, money, percent, lists, calculations, rounding, `if`, `check`, loops, formulas, plain-English errors; `doll run` and `doll check` |
-| 0.2 | Native programs through LLVM; records, choices, `with N decimals`, missing values, failures |
-| 0.3 | Dates, the finance, statistics and maths library, `use`, tests |
-| 0.4 | Reading Excel, CSV and database data |
-| 0.5 | Safe parallel work; `realtime` formulas for trading systems |
-| 0.6 | Market data, instruments, strategies and risk limits, with one codebase for backtest and live |
+| **0.1** | Lexer, parser and type checker; the three number kinds, money, percent, lists, arithmetic, rounding, `if`, `check`, loops, formulas; `doll run` and `doll check` |
+| 0.2 | Native code through LLVM; records, choices, `with N decimals`, `missing`, `fail` |
+| 0.3 | Dates, the standard library, `use`, tests |
+| 0.4 | Reading CSV, Excel and database data |
+| 0.5 | Safe parallelism; `realtime` formulas |
+| 0.6 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 
-## Documentation
-
-- [**Design document**](docs/DESIGN.md): the complete language design, with every feature, example and decision
+---
 
 ## Contributing
 
-Doll is at an early stage, and contributions are welcome: ideas, documentation, finance
-use cases and, soon, compiler code.
+Contributions are welcome: language design discussion, the compiler, the standard library
+and documentation.
 
-- [**CONTRIBUTING.md**](CONTRIBUTING.md): how to contribute (fork or branch, pull requests, commit style, sign-off)
-- [**Doll Proposals**](docs/proposals/README.md): how to propose changes to the language itself
-- [**Code of Conduct**](CODE_OF_CONDUCT.md): how we treat each other
-- [**Governance**](GOVERNANCE.md): who decides what, and how
-- [**Security policy**](SECURITY.md): how to report security and correctness problems privately
-- [**Support**](SUPPORT.md): where to ask questions
+- [CONTRIBUTING.md](CONTRIBUTING.md): workflow, branch names, commit style, sign-off
+- [Doll Proposals](docs/proposals/README.md): how changes to the language are proposed and decided
+- [Code of Conduct](CODE_OF_CONDUCT.md) · [Governance](GOVERNANCE.md) · [Security](SECURITY.md) · [Support](SUPPORT.md)
 
 `main` is protected: every change from contributors arrives through a reviewed pull request.
 
