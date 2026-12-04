@@ -171,7 +171,8 @@ Expected figures should be checked independently, for example with an exact-deci
 
 ### Documentation
 
-- Write for the whole audience: from commerce students to quant engineers.
+- Explain the language precisely: state the rule, its types and its edge cases, and keep
+  wording consistent with [docs/DESIGN.md](docs/DESIGN.md).
 - Every Doll code example must be valid Doll and state its expected output.
 
 ---
