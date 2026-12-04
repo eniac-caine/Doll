@@ -13,8 +13,8 @@ One paragraph explaining the change.
 
 ## Motivation
 
-What finance problem does this solve? Who benefits: banks, quants, accountants, students?
-What do people have to do today without it?
+What can't be expressed in Doll today, or is verbose or error-prone? Show the code
+people have to write without this change, and what goes wrong.
 
 ## Proposed design
 
@@ -32,11 +32,13 @@ Cover:
 - the rules: which kinds of values it works with, and what happens in edge cases
 - the plain-English error messages users will see when they get it wrong
 
-## Simplicity check
+## Interaction with the language
 
-- How does a commerce student experience this change?
-- How does a quant or systems engineer experience it?
+- Which grammar rules and type rules does it add or change?
+- How does it interact with existing features: the three number kinds, currency and
+  percent checking, `with N decimals`, `missing`, `fail`, `check`, `realtime`?
 - Does it add a new keyword? If so, why can't a library function do the job?
+- What does the compiler need to change (parser, kind checker, safety checker, code generation)?
 
 ## Safety and correctness
 

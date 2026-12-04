@@ -12,7 +12,7 @@ body:
     id: problem
     attributes:
       label: What problem would this solve?
-      description: Who needs it (bank, quant, accountant, student…) and why?
+      description: What can't you do, or do safely, with Doll today? Show the code you would write now.
     validations:
       required: true
   - type: textarea

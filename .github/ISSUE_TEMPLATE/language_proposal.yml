@@ -20,7 +20,7 @@ body:
     id: motivation
     attributes:
       label: Motivation
-      description: What finance problem does it solve, and for whom?
+      description: What can't be expressed, or is error-prone, in Doll today? What does this change make possible or safer?
     validations:
       required: true
   - type: textarea
@@ -34,7 +34,7 @@ body:
   - type: textarea
     id: simplicity
     attributes:
-      label: Does it keep Doll simple?
-      description: How would a commerce student and a quant engineer each experience this change?
+      label: Language impact
+      description: Which syntax and type rules does it add or change? How does it interact with existing features (number kinds, units, missing, fail)? Does it change the meaning of any existing program?
     validations:
       required: true
