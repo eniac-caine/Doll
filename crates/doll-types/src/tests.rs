@@ -517,3 +517,14 @@ fn missing_money_takes_its_first_currency() {
         "`x` holds an amount in USD that might be missing, so it can't become an amount in EUR.",
     );
 }
+
+#[test]
+fn a_single_list_item_names_that_list() {
+    ok(
+        "shares are split 100 USD into 3; for each part in shares { show part + 1 USD; } show total of shares;",
+    );
+    one(
+        "shares are split 100 USD into 3; x is shares + 1 USD;",
+        "You can't add a list of amounts in USD",
+    );
+}

@@ -1,0 +1,25 @@
+// lib/loans.doll: loan definitions shared with other files.
+
+shared record Loan {
+    amount as money;
+    yearly_rate as percent;
+    months as whole;
+}
+
+shared formula monthly_payment(loan as Loan) {
+    r is monthly_rate(loan.yearly_rate);
+    growth is (1 + r) ^ loan.months;
+    answer round loan.amount * r * growth / (growth - 1) to 2 decimals;
+}
+
+// Private: only this file can use it.
+formula monthly_rate(yearly as percent) {
+    answer yearly / 12;
+}
+
+shared max_term is 480 as whole;
+
+test "a 30-year loan at 6% matches the bank's figure" {
+    home is Loan with amount 200_000 USD, yearly_rate 6%, months 360;
+    expect monthly_payment(home) == 1199.10 USD;
+}

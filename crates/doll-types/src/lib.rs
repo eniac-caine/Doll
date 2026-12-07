@@ -5,6 +5,7 @@
 //! missing) and reports calculations that make no financial sense, such as adding USD to
 //! EUR. The rules are in `docs/types.md`.
 
+mod library;
 mod ty;
 
 pub use ty::{Currency, Ty};
@@ -17,7 +18,7 @@ use doll_syntax::{Diagnostic, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Formulas every program can use without defining them.
-const BUILTINS: &[&str] = &["quotient", "remainder"];
+const BUILTINS: &[&str] = doll_syntax::library::CORE_FUNCTIONS;
 
 /// Words that name the built-in kinds.
 const KIND_WORDS: &[&str] = &[
@@ -29,6 +30,8 @@ const KIND_WORDS: &[&str] = &[
     "text",
     "yes_no",
     "list",
+    "date",
+    "random",
 ];
 
 /// Checks a parsed program and returns its problems, sorted by position.
@@ -36,8 +39,17 @@ const KIND_WORDS: &[&str] = &[
 /// Only call this on a program that parsed without problems: a half-parsed program
 /// gives confusing follow-on reports.
 pub fn check(program: &Program, source: &str) -> Vec<Diagnostic> {
+    check_files(program, source, &[0])
+}
+
+/// Checks a program made from several files joined into one text. `starts` is where
+/// each file begins in `source`, so line numbers in messages count from its own file.
+pub fn check_files(program: &Program, source: &str, starts: &[usize]) -> Vec<Diagnostic> {
     let mut checker = Checker {
         src: source,
+        starts: starts.to_vec(),
+        test_base: None,
+        test_names: HashMap::new(),
         diagnostics: Vec::new(),
         seen: HashSet::new(),
         formulas: HashMap::new(),
@@ -55,6 +67,11 @@ pub fn check(program: &Program, source: &str) -> Vec<Diagnostic> {
     checker.statements(&program.statements);
     let mut diagnostics = checker.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
+    // Names from other files carry a tag inside the program; people never see it.
+    for d in &mut diagnostics {
+        d.message = doll_syntax::untag(&d.message);
+        d.help = d.help.as_deref().map(doll_syntax::untag);
+    }
     diagnostics
 }
 
@@ -186,6 +203,12 @@ type RecordAsts<'p> = Vec<(&'p Name, &'p Vec<Field>)>;
 
 struct Checker<'p> {
     src: &'p str,
+    /// Where each file starts in `src`.
+    starts: Vec<usize>,
+    /// While checking a test: the number of scopes outside it. Values there can't change.
+    test_base: Option<usize>,
+    /// Each test's name, and where it is.
+    test_names: HashMap<String, Span>,
     diagnostics: Vec<Diagnostic>,
     /// Problems already reported. A formula body is checked once for each way it is
     /// called, and each problem should be reported only once.
@@ -234,7 +257,15 @@ impl<'p> Checker<'p> {
     }
 
     fn line_of(&self, offset: usize) -> usize {
-        self.src[..offset.min(self.src.len())].matches('\n').count() + 1
+        let offset = offset.min(self.src.len());
+        let start = self
+            .starts
+            .iter()
+            .copied()
+            .filter(|s| *s <= offset)
+            .max()
+            .unwrap_or(0);
+        self.src[start..offset].matches('\n').count() + 1
     }
 
     // ===== definitions =====
@@ -442,6 +473,8 @@ impl<'p> Checker<'p> {
             TypeKind::Percent => Ty::Percent,
             TypeKind::Text => Ty::Text,
             TypeKind::YesNo => Ty::YesNo,
+            TypeKind::Date => Ty::Date,
+            TypeKind::Random => Ty::Random,
             TypeKind::List(inner) => Ty::List(Box::new(self.resolve(inner, currency))),
             TypeKind::Maybe(inner) => match self.resolve(inner, currency) {
                 Ty::Maybe(t) => Ty::Maybe(t),
@@ -621,6 +654,23 @@ impl<'p> Checker<'p> {
 
     /// A name that may change, or a report of why it can't.
     fn changeable(&mut self, name: &Name) -> Option<Binding> {
+        if let Some(base) = self.test_base {
+            let depth = self
+                .scopes
+                .iter()
+                .rposition(|scope| scope.contains_key(&name.text));
+            if depth.is_some_and(|d| d < base) {
+                self.problem_help(
+                    format!(
+                        "A test can't change `{}`, which is named outside it.",
+                        name.text
+                    ),
+                    name.span,
+                    "name a new value inside the test instead, so every test starts from the same values",
+                );
+                return None;
+            }
+        }
         let Some(binding) = self.lookup(&name.text) else {
             if self.options.contains_key(&name.text) {
                 self.problem(
@@ -752,6 +802,18 @@ impl<'p> Checker<'p> {
                 decimals,
             } => self.declaration(name, value, *decimals, NameKind::Changing),
             StmtKind::ListBinding { name, items } => {
+                // `shares are split 100 USD into 3;`: one item that is already a list
+                // names that list.
+                if let [only] = items.as_slice() {
+                    let v = self.expr(only);
+                    if let Ty::List(_) = v.ty {
+                        self.declare(name, &v, NameKind::Fixed, None);
+                        return false;
+                    }
+                    let ty = Ty::List(Box::new(v.ty.clone()));
+                    self.declare(name, &Val::exact(ty, v.places), NameKind::Fixed, None);
+                    return false;
+                }
                 let mut elem: Option<Ty> = None;
                 let mut places = Some(0);
                 for item in items {
@@ -873,6 +935,28 @@ impl<'p> Checker<'p> {
                 }
             }
             StmtKind::Record { .. } | StmtKind::Choice { .. } => {}
+            // The loader resolves `use` before checking.
+            StmtKind::Use(_) => {}
+            StmtKind::Test { name, body } => {
+                if let Some(first) = self.test_names.get(name).copied() {
+                    let line = self.line_of(first.start);
+                    self.problem_help(
+                        format!("There's already a test called \"{name}\", on line {line}."),
+                        stmt.span,
+                        "give each test its own name",
+                    );
+                } else {
+                    self.test_names.insert(name.clone(), stmt.span);
+                }
+                let saved = self.test_base.replace(self.scopes.len());
+                self.block(body, Vec::new());
+                self.test_base = saved;
+            }
+            StmtKind::Expect(condition) => {
+                let v = self.expr(condition);
+                let v = self.present(v, condition.span);
+                self.expect_yes_no(&v, condition.span);
+            }
             StmtKind::Answer(value) => {
                 let v = if let ExprKind::Missing = value.kind {
                     Val::exact(Ty::Maybe(Box::new(Ty::Unknown)), Some(0))
@@ -1111,6 +1195,15 @@ impl<'p> Checker<'p> {
         }
     }
 
+    fn expect_date(&mut self, v: &Val, span: Span) {
+        if !matches!(v.ty, Ty::Date | Ty::Unknown) {
+            self.problem(
+                format!("This needs a date, but it is {}.", v.ty.describe()),
+                span,
+            );
+        }
+    }
+
     fn expect_count(&mut self, v: &Val, span: Span, what: &str) {
         if !matches!(v.ty, Ty::Whole | Ty::Decimal | Ty::Unknown) {
             self.problem(
@@ -1234,26 +1327,11 @@ impl<'p> Checker<'p> {
         let name = callee.text.as_str();
 
         if BUILTINS.contains(&name) {
-            let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
-            if args.len() != 2 {
-                self.problem(
-                    format!("`{name}` takes 2 inputs, but this gives {}.", args.len()),
-                    span,
-                );
-            }
-            for (arg, v) in args.iter().zip(vals) {
-                let v = self.present(v, arg.span);
-                if !matches!(v.ty, Ty::Whole | Ty::Decimal | Ty::Unknown) {
-                    self.problem(
-                        format!(
-                            "`{name}` works on whole numbers, but this is {}.",
-                            v.ty.describe()
-                        ),
-                        arg.span,
-                    );
-                }
-            }
-            return Val::exact(Ty::Whole, Some(0));
+            return self.library_call("", name, args, span);
+        }
+        if let Some((module, base)) = doll_syntax::library::split_tagged(name) {
+            let (module, base) = (module.to_string(), base.to_string());
+            return self.library_call(&module, &base, args, span);
         }
 
         let Some(def) = self.formulas.get(name).copied() else {
@@ -1477,10 +1555,24 @@ impl<'p> Checker<'p> {
                 Some(b) => Val::exact(b.ty, b.places),
                 None => match self.options.get(n) {
                     Some(choice) => Val::of(Ty::Choice(choice.clone())),
-                    None => {
-                        self.unknown_name(n, e.span);
-                        Val::unknown()
-                    }
+                    None => match n.as_str() {
+                        "pi" | "e" => Val::of(Ty::Decimal),
+                        "today" => {
+                            if let Some(ctx) = &self.formula {
+                                let formula = ctx.name.clone();
+                                self.problem_help(
+                                    "A formula can't use `today`, because its answer would change from day to day.",
+                                    e.span,
+                                    format!("add the date as an input of `{formula}`"),
+                                );
+                            }
+                            Val::of(Ty::Date)
+                        }
+                        _ => {
+                            self.unknown_name(n, e.span);
+                            Val::unknown()
+                        }
+                    },
                 },
             },
             ExprKind::Unary { op, operand } => {
@@ -1728,6 +1820,71 @@ impl<'p> Checker<'p> {
                 self.field(v, field, value.span)
             }
             ExprKind::Construct { record, fields } => self.construct(record, fields, e.span),
+            ExprKind::Date { .. } => Val::of(Ty::Date),
+            ExprKind::DateShift {
+                amount, unit, date, ..
+            } => {
+                let a = self.expr(amount);
+                let a = self.present(a, amount.span);
+                self.expect_count(&a, amount.span, &format!("The number of {}", unit.word()));
+                let d = self.expr(date);
+                let d = self.present(d, date.span);
+                self.expect_date(&d, date.span);
+                Val::of(Ty::Date)
+            }
+            ExprKind::DaysBetween { from, to } => {
+                for side in [from, to] {
+                    let d = self.expr(side);
+                    let d = self.present(d, side.span);
+                    self.expect_date(&d, side.span);
+                }
+                Val::exact(Ty::Whole, Some(0))
+            }
+            ExprKind::BusinessDay(date) => {
+                let d = self.expr(date);
+                let d = self.present(d, date.span);
+                self.expect_date(&d, date.span);
+                Val::of(Ty::YesNo)
+            }
+            ExprKind::DatePart { date, .. } => {
+                let d = self.expr(date);
+                let d = self.present(d, date.span);
+                self.expect_date(&d, date.span);
+                Val::exact(Ty::Whole, Some(0))
+            }
+            ExprKind::NewRandom(seed) => {
+                let s = self.expr(seed);
+                let s = self.present(s, seed.span);
+                self.expect_count(&s, seed.span, "A seed");
+                Val::of(Ty::Random)
+            }
+            ExprKind::NextRandom { generator, .. } => {
+                match self.lookup(&generator.text) {
+                    Some(b) if matches!(b.ty, Ty::Random | Ty::Unknown) => {
+                        if b.kind != NameKind::Changing {
+                            self.problem_help(
+                                format!(
+                                    "`{}` must be able to change, because each number taken from it moves it on.",
+                                    generator.text
+                                ),
+                                generator.span,
+                                format!("name it with `{} starts at random with seed …;`", generator.text),
+                            );
+                        }
+                    }
+                    Some(b) => self.problem_help(
+                        format!(
+                            "`next … from` needs a random generator, but `{}` is {}.",
+                            generator.text,
+                            b.ty.describe()
+                        ),
+                        generator.span,
+                        "make one with `rng starts at random with seed 42;`",
+                    ),
+                    None => self.unknown_name(&generator.text, generator.span),
+                }
+                Val::of(Ty::Approximate)
+            }
             ExprKind::Missing => {
                 self.problem_help(
                     "Say what kind of value is missing.",
@@ -1756,6 +1913,9 @@ impl<'p> Checker<'p> {
                         t => t,
                     },
                     Ty::Unknown => Ty::Unknown,
+                    // Doll's own functions stop the program for inputs outside their
+                    // domain, such as `sqrt(-1)`; `or else` gives a fallback instead.
+                    other if stoppable(value) => other,
                     other => {
                         self.problem_help(
                             format!(
@@ -1797,6 +1957,7 @@ impl<'p> Checker<'p> {
                         t => Val::exact(t, v.places),
                     },
                     Ty::Unknown => v,
+                    other if stoppable(value) => Val::exact(other, v.places),
                     other => {
                         self.problem_help(
                             format!(
@@ -2009,6 +2170,9 @@ impl<'p> Checker<'p> {
         if kind == Aggregate::Count {
             return Val::exact(Ty::Whole, Some(0));
         }
+        if matches!(kind, Aggregate::Largest | Aggregate::Smallest) && elem == Ty::Date {
+            return Val::of(Ty::Maybe(Box::new(Ty::Date)));
+        }
         let ok = matches!(
             elem,
             Ty::Decimal | Ty::Whole | Ty::Approximate | Ty::Money(_) | Ty::Percent | Ty::Unknown
@@ -2024,7 +2188,20 @@ impl<'p> Checker<'p> {
             return Val::unknown();
         }
         match kind {
-            Aggregate::Average => Val::of(if elem == Ty::Whole { Ty::Decimal } else { elem }),
+            Aggregate::Average | Aggregate::Median | Aggregate::StandardDeviation => {
+                Val::of(if elem == Ty::Whole { Ty::Decimal } else { elem })
+            }
+            // The variance of amounts of money is in squared units, so it is a plain number.
+            Aggregate::Variance => Val::of(if elem == Ty::Approximate {
+                Ty::Approximate
+            } else {
+                Ty::Decimal
+            }),
+            Aggregate::Quartiles => Val::of(Ty::List(Box::new(if elem == Ty::Whole {
+                Ty::Decimal
+            } else {
+                elem
+            }))),
             // An empty list has no largest or smallest item.
             Aggregate::Largest | Aggregate::Smallest => {
                 Val::exact(Ty::Maybe(Box::new(elem)), list.places)
@@ -2153,7 +2330,13 @@ impl<'p> Checker<'p> {
         for (v, s) in [(&l, ls), (&r, rs)] {
             if matches!(
                 v.ty,
-                Ty::Text | Ty::YesNo | Ty::List(_) | Ty::Record { .. } | Ty::Choice(_)
+                Ty::Text
+                    | Ty::YesNo
+                    | Ty::List(_)
+                    | Ty::Record { .. }
+                    | Ty::Choice(_)
+                    | Ty::Date
+                    | Ty::Random
             ) {
                 let mut d = Diagnostic::new(
                     format!(
@@ -2172,6 +2355,12 @@ impl<'p> Checker<'p> {
                     );
                 } else if matches!(v.ty, Ty::Record { .. }) {
                     d = d.with_help("use one of its fields, such as `account.balance`");
+                } else if v.ty == Ty::Date {
+                    d = d.with_help(
+                        "to move a date, write `30 days after d`; to count the days between two dates, write `days between a and b`",
+                    );
+                } else if v.ty == Ty::Random {
+                    d = d.with_help("take a number from it with `next normal from rng`");
                 }
                 self.error(d);
                 return Val::unknown();
@@ -2441,6 +2630,7 @@ impl<'p> Checker<'p> {
                     );
                 }
             }
+            (Ty::Date, Ty::Date) => {}
             (Ty::Text, Ty::Text) | (Ty::YesNo, Ty::YesNo) => {
                 if !equality {
                     self.problem(
@@ -2475,6 +2665,12 @@ impl<'p> Checker<'p> {
             }
         }
     }
+}
+
+/// Whether an expression calls one of Doll's own functions, which stop the program for
+/// inputs outside their domain and so accept `or else` and `or stop`.
+fn stoppable(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call { callee, .. } if library::is_library_function(&callee.text))
 }
 
 /// Whether a record holds money, directly or through other records.

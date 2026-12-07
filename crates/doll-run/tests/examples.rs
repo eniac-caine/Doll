@@ -1,6 +1,7 @@
-//! Every program in `examples/` must run and show exactly what its `.out` file says.
+//! Every program in `examples/` must load, pass its checks, run, show exactly what its
+//! `.out` file says, and pass its own tests. Files in subfolders are used by them.
 
-use doll_syntax::SourceFile;
+use doll_load::{DiskFiles, load};
 use std::path::Path;
 
 #[test]
@@ -13,33 +14,41 @@ fn example_programs_show_the_expected_output() {
             continue;
         }
         count += 1;
-        let text = std::fs::read_to_string(&path).expect("read example");
+        let shown = path.display().to_string();
         let expected = std::fs::read_to_string(path.with_extension("out"))
-            .unwrap_or_else(|_| panic!("{} needs a matching .out file", path.display()))
+            .unwrap_or_else(|_| panic!("{shown} needs a matching .out file"))
             .replace("\r\n", "\n");
 
-        let parsed = doll_syntax::parse(&text);
+        let loaded = load(path.to_str().expect("utf-8 path"), &DiskFiles).expect("read example");
+        let problems = loaded.check();
         assert!(
-            parsed.diagnostics.is_empty(),
-            "{} doesn't parse",
-            path.display()
+            problems.is_empty(),
+            "{shown} has problems:\n{}",
+            problems
+                .iter()
+                .map(|d| loaded.map.render(d))
+                .collect::<String>()
         );
-        assert!(
-            doll_types::check(&parsed.program, &text).is_empty(),
-            "{} doesn't type-check",
-            path.display()
-        );
+
         let mut out = Vec::new();
-        if let Err(problem) = doll_run::run(&parsed.program, &mut out) {
-            let file = SourceFile::new(path.display().to_string(), text);
-            panic!("{}", problem.render(&file));
+        if let Err(problem) = doll_run::run(&loaded.program, &mut out) {
+            panic!("{}", loaded.map.render(&problem));
         }
         assert_eq!(
             String::from_utf8(out).expect("utf-8"),
             expected,
-            "output of {}",
-            path.display()
+            "output of {shown}"
         );
+
+        for result in doll_run::run_tests(&loaded.program).expect("tests can start") {
+            if let Some(problem) = result.problem {
+                panic!(
+                    "test \"{}\" in {shown} failed:\n{}",
+                    result.name,
+                    loaded.map.render(&problem)
+                );
+            }
+        }
     }
     assert!(count >= 3, "expected example programs in {}", dir.display());
 }

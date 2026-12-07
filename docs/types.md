@@ -1,8 +1,8 @@
-# Doll type and run-time rules (version 0.2)
+# Doll type and run-time rules (version 0.3)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
-[DESIGN.md](DESIGN.md) §4–14.
+[DESIGN.md](DESIGN.md) §4–18. The library functions are in [library.md](library.md).
 
 ## 1. Kinds
 
@@ -19,6 +19,8 @@ and `doll build` apply them once a program parses. The design behind them is in
 | a record | `Account with id "A-1", balance 10 USD` | Its name is its kind (§10) |
 | a choice | `active` | One of the options of a `choice` (§11) |
 | `T or missing` | `missing as money`, `largest of sales` | A value that might be missing (§12) |
+| `date` | `2026-12-03` | §15 |
+| `random` | `random with seed 42` | A random number generator, from module `random` |
 
 ## 2. Written numbers adapt
 
@@ -92,6 +94,7 @@ Everything else is a problem, including:
 | `total of`, `largest of`, `smallest of` | a list of numbers, money or percentages | the item kind |
 | `average of` | the same | the item kind (`decimal` for wholes) |
 | `count of` | any list | `whole` |
+| `median of` | a list of numbers, money or percentages | the item kind (`decimal` for wholes) |
 | `value of` | money | `decimal` |
 | `quotient(a, b)`, `remainder(a, b)` | two whole numbers | `whole` |
 
@@ -186,7 +189,70 @@ problem too.
 - A declared value always has exactly `N` places, and `show` writes all of them:
   `3.5000%`, `10000.00 USD`. Results of calculations on it are written without extra zeros.
 
-## 15. Running (`doll run` and `doll build`)
+## 15. Dates
+
+| Write | Needs | Gives |
+|---|---|---|
+| `2026-12-03` | | a date |
+| `30 days after d`, `2 weeks before d` | a whole number; a date | a date |
+| `1 month after d`, `2 years before d` | the same | a date; the day is kept where it can be, so one month after 31 January is the last day of February |
+| `days between a and b` | two dates | a whole number: `b` minus `a`, negative if `b` is earlier |
+| `year of d`, `month of d`, `day of d` | a date | a whole number |
+| `is business day d` | a date | yes if it is Monday to Friday |
+| `today` | | today's date (UTC); a formula can't use it |
+
+- Dates can be compared, used in `check` ranges, and found with `largest of` and
+  `smallest of`. They can't be added or subtracted with `+` and `-`: the phrases say
+  what is meant.
+- A date outside 0001-01-01 to 9999-12-31 stops the program.
+- `show` writes dates as `2027-01-02`.
+
+## 16. Tests
+
+- `test "name" { … }` sits at the top level of any file; `expect condition;` sits in a test.
+  The condition must be yes or no.
+- Each test has its own name in its file.
+- A test can use the values, formulas, records and choices around it, but it can't
+  change a value named outside it, so every test starts from the same values.
+- `doll run` skips tests. `doll test file.doll` runs the program without showing
+  anything, then runs every test of the file and of the files it uses, and reports each:
+  `✓ name`, or `✗ name` with the problem. An `expect` with a comparison says what each
+  side was: "This expectation isn't met: the left side is 599.55 USD and the right side
+  is 600.00 USD."
+
+## 17. Files and modules
+
+These rules are checked when a program is loaded, before the kinds.
+
+- `shared` marks what other files may use: formulas, records, choices, and values named
+  with `is` or `are`. Everything else stays private to its file.
+- A file that other files use may only define things: formulas, records, choices, tests
+  and values named with `is` or `are`. Using a file therefore never runs anything.
+- `use "file.doll";` brings in every shared name; `use a, b from "file.doll";` only
+  those; `use "file.doll" as x;` brings them in as `x.name`; `use a as b from …;` renames
+  one. The same forms work for standard library modules, without quotes.
+- Using a choice brings its options too.
+- Problems:
+  - a file that doesn't exist, with the path that was tried;
+  - files that use each other in a circle, with the circle;
+  - a name a file doesn't share, or doesn't have (with a suggestion);
+  - a name brought in twice from different places, or brought in when the file defines
+    it itself;
+  - a library function used without its module: "`sin` comes from module `maths`";
+  - `random with seed` and `next … from` without `use random`, and `standard deviation of`,
+    `variance of`, `range of` and `quartiles of` without `use stats`.
+- Names in different files never clash: each file's private names are its own.
+
+## 18. Library functions
+
+- Their kinds are listed in [library.md](library.md). A function that takes "a number"
+  takes a decimal, whole or approximate number, and gives a decimal unless an input is
+  approximate.
+- A function of Doll's own accepts `or else` and `or stop`, for inputs outside its
+  domain. `irr`, `xirr`, `bond_yield` and `implied_volatility` can fail, so they need them.
+- `x ^ y` with a fraction in `y` is worked out exactly (34 digits), like `power(x, y)`.
+
+## 19. Running (`doll run` and `doll build`)
 
 The interpreter (`crates/doll-run`) runs programs that passed the checks above. A program
 made by `doll build` uses the same interpreter, so it always gives the same results.

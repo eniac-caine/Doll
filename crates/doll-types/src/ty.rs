@@ -29,6 +29,9 @@ pub enum Ty {
     Percent,
     Text,
     YesNo,
+    Date,
+    /// A seeded random number generator, from module `random`.
+    Random,
     List(Box<Ty>),
     /// A record. All its money shares one currency, carried here.
     Record {
@@ -59,6 +62,8 @@ impl Ty {
             Ty::Percent => "a percentage".into(),
             Ty::Text => "text".into(),
             Ty::YesNo => "yes or no".into(),
+            Ty::Date => "a date".into(),
+            Ty::Random => "a random generator".into(),
             Ty::List(t) => format!("a list of {}", t.plural()),
             Ty::Record {
                 name,
@@ -83,6 +88,8 @@ impl Ty {
             Ty::Percent => "percentages".into(),
             Ty::Text => "texts".into(),
             Ty::YesNo => "yes or no values".into(),
+            Ty::Date => "dates".into(),
+            Ty::Random => "random generators".into(),
             Ty::List(t) => format!("lists of {}", t.plural()),
             Ty::Record { name, .. } => format!("`{name}` records"),
             Ty::Choice(name) => format!("`{name}` options"),

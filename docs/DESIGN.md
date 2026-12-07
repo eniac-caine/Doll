@@ -627,11 +627,12 @@ if late > 0 {
 
 | Write | Meaning |
 |---|---|
-| `30 days after d`, `2 months after d`, `1 year after d` | A later date |
+| `30 days after d`, `2 weeks after d`, `2 months after d`, `1 year after d` | A later date |
 | `30 days before d` | An earlier date |
 | `days between a and b` | Number of days (a `whole`) |
+| `year of d`, `month of d`, `day of d` | Parts of a date (each a `whole`) |
 | `today` | Today's date |
-| `is business day d` | Yes if `d` isn't a weekend or holiday (holiday calendars: module `dates`) |
+| `is business day d` | Yes if `d` isn't a weekend (holiday calendars: module `dates`, in a later version) |
 
 ---
 
@@ -857,8 +858,9 @@ internally for speed. Spectral analysis (a public FFT, which needs complex numbe
 | Derivatives | `black_scholes`, `delta`, `gamma`, `vega`, `theta`, `rho`, `implied_volatility` |
 | Risk | `returns`, `volatility`, `drawdown`, `sharpe`, `value_at_risk` |
 
-Many of these are written in Doll itself, on top of `derivative of`, `solve` and
-`matrix`. Their source code shows exactly how each figure is calculated.
+Each function's exact definition and conventions (such as the first cash flow of `npv`
+being at time 0, or vega per percentage point) are documented in
+[library.md](library.md), so every figure can be checked by hand.
 
 ---
 
@@ -1364,7 +1366,7 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 |---|---|
 | **0.1** ✓ | `decimal`, `whole`, `approximate`, money, percent, text, yes/no, lists, `is` / `starts at`, calculations, rounding, `if`, `check`, `repeat`, `for each`, formulas, `show`, plain-English errors; `doll run` and `doll check` |
 | **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs that carry the checked program and the Doll runtime |
-| 0.3 | Modules (`use`, `shared`, `as`), dates, `test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
+| **0.3** ✓ | Modules (`use`, `shared`, `as`), dates, `test` and `doll test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
 | 0.4 | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
 | 0.5 | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`; reading Excel, CSV and database data: `sales are read from "sales.xlsx";` |
 | 0.6 | `doll build` compiles to native code through LLVM; parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |

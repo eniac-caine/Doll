@@ -2,8 +2,8 @@
 
 mod bundle;
 
-use doll_syntax::ast::Program;
-use doll_syntax::{Diagnostic, SourceFile, TokenKind, lex, parse};
+use doll_load::{DiskFiles, Files, Loaded, MemoryFiles};
+use doll_syntax::{Diagnostic, SourceFile, TokenKind, lex};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +14,7 @@ Usage: doll <command> <file.doll>
 Commands:
   run      Run a program
   check    Look for problems without running
+  test     Run the tests in a program and the files it uses
   build    Make a standalone program that runs without Doll installed
            (add `--output <path>` to choose where it goes)
   tokens   Show how Doll splits a file into tokens
@@ -22,9 +23,15 @@ Commands:
 ";
 
 fn main() -> ExitCode {
-    // A program made by `doll build` carries its source; run that instead of the command.
+    // A program made by `doll build` carries its files; run that instead of the command.
     match bundle::embedded() {
-        Ok(Some((name, source))) => return run_source(SourceFile::new(name, source)),
+        Ok(Some(files)) => {
+            let main = files[0].0.clone();
+            let memory = MemoryFiles {
+                files: files.into_iter().collect(),
+            };
+            return run_files(&main, &memory);
+        }
         Ok(None) => {}
         Err(e) => {
             eprintln!("This program is damaged and can't start: {e}");
@@ -51,8 +58,12 @@ fn main() -> ExitCode {
             None => usage_error("`doll check` needs a file, such as `doll check shop.doll`."),
         },
         Some("run") => match args.get(1) {
-            Some(path) => run(path),
+            Some(path) => run_files(path, &DiskFiles),
             None => usage_error("`doll run` needs a file, such as `doll run shop.doll`."),
+        },
+        Some("test") => match args.get(1) {
+            Some(path) => test(path),
+            None => usage_error("`doll test` needs a file, such as `doll test loan.doll`."),
         },
         Some("build") => match &args[1..] {
             [path] => build(path, None),
@@ -63,10 +74,6 @@ fn main() -> ExitCode {
             [_, other, ..] => usage_error(&format!("`{other}` isn't an option of `doll build`.")),
             [] => usage_error("`doll build` needs a file, such as `doll build shop.doll`."),
         },
-        Some("test") => {
-            eprintln!("`doll test` isn't available yet: tests arrive in Doll 0.3.");
-            ExitCode::FAILURE
-        }
         Some(other) => usage_error(&format!("`{other}` isn't a doll command.")),
     }
 }
@@ -76,21 +83,15 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn read_source(path: &str) -> Result<SourceFile, ExitCode> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(SourceFile::new(path, text)),
+fn tokens(path: &str) -> ExitCode {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
         Err(e) => {
             eprintln!("Can't read {path}: {e}");
-            Err(ExitCode::FAILURE)
+            return ExitCode::FAILURE;
         }
-    }
-}
-
-fn tokens(path: &str) -> ExitCode {
-    let file = match read_source(path) {
-        Ok(f) => f,
-        Err(code) => return code,
     };
+    let file = SourceFile::new(path, text);
     let lexed = lex(&file.text);
 
     for token in &lexed.tokens {
@@ -103,79 +104,118 @@ fn tokens(path: &str) -> ExitCode {
         println!("{line:>4}:{col:<4} {:<9} {detail}", token.kind.describe());
     }
 
-    report(&file, &lexed.diagnostics)
-}
-
-/// Parses and type-checks a file. Kinds are checked only once the grammar is right:
-/// a half-parsed program would give confusing follow-on problems.
-fn check_source(file: &SourceFile) -> (Program, Vec<Diagnostic>) {
-    let parsed = parse(&file.text);
-    let problems = if parsed.diagnostics.is_empty() {
-        doll_types::check(&parsed.program, &file.text)
-    } else {
-        parsed.diagnostics
-    };
-    (parsed.program, problems)
-}
-
-fn check(path: &str) -> ExitCode {
-    let file = match read_source(path) {
-        Ok(f) => f,
-        Err(code) => return code,
-    };
-    let (_, problems) = check_source(&file);
-    let code = report(&file, &problems);
-    if problems.is_empty() {
-        println!("No problems found in {path}.");
+    let mut code = ExitCode::SUCCESS;
+    for d in &lexed.diagnostics {
+        eprintln!("{}", d.render(&file));
+        code = ExitCode::FAILURE;
     }
     code
 }
 
-fn run(path: &str) -> ExitCode {
-    match read_source(path) {
-        Ok(file) => run_source(file),
-        Err(code) => code,
+/// Loads a program and every file and module it uses, then checks it. Prints the
+/// problems and gives `None` if there are any.
+fn load_checked(path: &str, files: &dyn Files) -> Option<Loaded> {
+    let loaded = match doll_load::load(path, files) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Can't read {path}: {e}");
+            return None;
+        }
+    };
+    let problems = loaded.check();
+    if problems.is_empty() {
+        Some(loaded)
+    } else {
+        report(&loaded, &problems);
+        None
     }
 }
 
-fn run_source(file: SourceFile) -> ExitCode {
-    let (program, problems) = check_source(&file);
-    if !problems.is_empty() {
-        return report(&file, &problems);
+fn check(path: &str) -> ExitCode {
+    match load_checked(path, &DiskFiles) {
+        Some(_) => {
+            println!("No problems found in {path}.");
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::FAILURE,
     }
+}
+
+fn run_files(path: &str, files: &dyn Files) -> ExitCode {
+    let Some(loaded) = load_checked(path, files) else {
+        return ExitCode::FAILURE;
+    };
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    let result = doll_run::run(&program, &mut out);
+    let result = doll_run::run(&loaded.program, &mut out);
     let _ = out.flush();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("{}", problem.render(&file));
+            eprintln!("{}", loaded.map.render(&problem));
             ExitCode::FAILURE
         }
     }
 }
 
-fn build(path: &str, output: Option<&String>) -> ExitCode {
-    let file = match read_source(path) {
-        Ok(f) => f,
-        Err(code) => return code,
+fn test(path: &str) -> ExitCode {
+    let Some(loaded) = load_checked(path, &DiskFiles) else {
+        return ExitCode::FAILURE;
     };
-    let (_, problems) = check_source(&file);
-    if !problems.is_empty() {
-        let code = report(&file, &problems);
-        eprintln!("Nothing was built.");
-        return code;
+    let results = match doll_run::run_tests(&loaded.program) {
+        Ok(r) => r,
+        Err(problem) => {
+            eprintln!("The program stopped before its tests could run:\n");
+            eprintln!("{}", loaded.map.render(&problem));
+            return ExitCode::FAILURE;
+        }
+    };
+    if results.is_empty() {
+        println!("No tests found in {path}.");
+        return ExitCode::SUCCESS;
     }
+    let mut failed = 0;
+    for r in &results {
+        match &r.problem {
+            None => println!("✓ {}", r.name),
+            Some(problem) => {
+                failed += 1;
+                println!("✗ {}", r.name);
+                for line in loaded.map.render(problem).lines() {
+                    println!("    {line}");
+                }
+            }
+        }
+    }
+    let passed = results.len() - failed;
+    let plural = |n: usize| if n == 1 { "test" } else { "tests" };
+    if failed == 0 {
+        println!("{passed} {} passed", plural(passed));
+        ExitCode::SUCCESS
+    } else {
+        println!("{passed} {} passed, {failed} failed", plural(passed));
+        ExitCode::FAILURE
+    }
+}
+
+fn build(path: &str, output: Option<&String>) -> ExitCode {
+    let Some(loaded) = load_checked(path, &DiskFiles) else {
+        eprintln!("Nothing was built.");
+        return ExitCode::FAILURE;
+    };
     let target = match output {
         Some(out) => PathBuf::from(out),
         None => default_output(Path::new(path)),
     };
-    let name = Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string());
-    match bundle::write(&target, &name, &file.text) {
+    // Inside the program, files are named relative to the main file's folder, so
+    // messages say `rates.doll`, not the folder the program was built in.
+    let main_dir = folder(&loaded.files[0].0);
+    let files: Vec<(String, String)> = loaded
+        .files
+        .iter()
+        .map(|(name, text)| (relative(&main_dir, name), text.clone()))
+        .collect();
+    match bundle::write(&target, &files) {
         Ok(()) => {
             println!(
                 "Built {}. It runs on its own: Doll doesn't need to be installed.",
@@ -190,6 +230,29 @@ fn build(path: &str, output: Option<&String>) -> ExitCode {
     }
 }
 
+/// The folder part of a normalised path, without the final `/`.
+fn folder(path: &str) -> String {
+    match path.rfind('/') {
+        Some(i) => path[..i].to_string(),
+        None => String::new(),
+    }
+}
+
+/// `path` relative to `dir`; both are normalised paths with `/` separators.
+fn relative(dir: &str, path: &str) -> String {
+    let split = |p: &str| -> Vec<String> {
+        p.split('/')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let (base, target) = (split(dir), split(path));
+    let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<String> = vec!["..".into(); base.len() - common];
+    parts.extend(target[common..].iter().cloned());
+    parts.join("/")
+}
+
 /// `shop.doll` becomes `shop.exe` on Windows and `shop` elsewhere, next to the source.
 fn default_output(source: &Path) -> PathBuf {
     let stem = source
@@ -199,15 +262,11 @@ fn default_output(source: &Path) -> PathBuf {
     source.with_file_name(format!("{stem}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// Prints problems in plain English. Returns success only if there were none.
-fn report(file: &SourceFile, diagnostics: &[Diagnostic]) -> ExitCode {
-    if diagnostics.is_empty() {
-        return ExitCode::SUCCESS;
-    }
+/// Prints problems in plain English, each in its own file.
+fn report(loaded: &Loaded, diagnostics: &[Diagnostic]) {
     for d in diagnostics {
-        eprintln!("{}", d.render(file));
+        eprintln!("{}", loaded.map.render(d));
     }
     let n = diagnostics.len();
     eprintln!("{n} problem{} found.", if n == 1 { "" } else { "s" });
-    ExitCode::FAILURE
 }

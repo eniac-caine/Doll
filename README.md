@@ -23,10 +23,11 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 and 0.2 are built: `doll run` executes
-> programs with exact decimal arithmetic, `doll check` reports problems without running, and
-> `doll build` makes a standalone program. Records, choices, `with N decimals`, `missing`
-> and `fail` all work. Features marked for later versions in the [roadmap](#roadmap) are
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.3 are built: `doll run` executes
+> programs with exact decimal arithmetic, `doll check` reports problems without running,
+> `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
+> choices, `missing`, `fail`, dates, modules and the `maths`, `stats`, `random` and
+> `finance` libraries ([docs/library.md](docs/library.md)) all work. Features marked for later versions in the [roadmap](#roadmap) are
 > designed but not built yet.
 
 ---
@@ -529,10 +530,11 @@ cargo run -p doll-cli -- run examples/shop.doll
 |---|---|
 | `crates/doll-syntax` | Lexer, parser, syntax tree and plain-English error messages |
 | `crates/doll-types` | Type checker: number kinds, currencies, percentages, formulas |
-| `crates/doll-run` | Interpreter and exact 34-digit decimal arithmetic |
+| `crates/doll-load` | Loads a program with the files and library modules it uses |
+| `crates/doll-run` | Interpreter, exact 34-digit decimal arithmetic and the standard library |
 | `crates/doll-cli` | The `doll` command |
 | `examples/` | Example programs; each `.out` file holds the exact output the tests expect |
-| `docs/` | Design document, grammar and Doll Proposals |
+| `docs/` | Design document, grammar, type rules, library reference and Doll Proposals |
 
 ## Tooling
 
@@ -575,7 +577,7 @@ The full specification, including every rule, example and design decision, is in
 |---|---|
 | **0.1** ✓ | Lexer, parser and type checker; the three number kinds, money, percent, lists, arithmetic, rounding, `if`, `check`, loops, formulas; `doll run` and `doll check` |
 | **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs |
-| 0.3 | Modules (`use`, `shared`), dates, tests; `maths` (including trigonometry), `stats`, `random`, `finance` |
+| **0.3** ✓ | Modules (`use`, `shared`), dates, tests; `maths` (including trigonometry), `stats`, `random`, `finance` |
 | 0.4 | Derivatives, integrals, `solve`, matrices and vectors, convolution |
 | 0.5 | Packages (`doll.toml`, `doll add`); reading CSV, Excel and database data |
 | 0.6 | Native code through LLVM; safe parallelism; `realtime` formulas |

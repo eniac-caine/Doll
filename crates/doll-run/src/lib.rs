@@ -6,15 +6,20 @@
 //! past the end, a fraction where a whole number is needed, results too large to hold,
 //! and `or stop` on a missing value or a failed formula.
 
+pub mod approx;
+pub mod dates;
 pub mod decimal;
+pub mod hp;
+pub mod rng;
+mod stdlib;
 mod value;
 
 pub use decimal::{ArithError, Dec, Rounding};
 pub use value::{Record, Value, minor_units};
 
 use doll_syntax::ast::{
-    Aggregate, BinaryOp, Block, Expr, ExprKind, Field, Name, Param, Program, RoundMode, Stmt,
-    StmtKind, TypeKind, UnaryOp,
+    Aggregate, BinaryOp, Block, DatePart, DateUnit, Distribution, Expr, ExprKind, Field, Name,
+    Param, Program, RoundMode, Stmt, StmtKind, TypeKind, UnaryOp,
 };
 use doll_syntax::{Diagnostic, Span};
 use std::cmp::Ordering;
@@ -27,37 +32,81 @@ type R<T> = Result<T, Diagnostic>;
 /// Runs a program that parsed and passed the type checker, writing what it shows to
 /// `out`. Stops at the first problem.
 pub fn run(program: &Program, out: &mut dyn Write) -> R<()> {
-    let mut interp = Interp {
-        formulas: HashMap::new(),
-        records: HashMap::new(),
-        options: HashSet::new(),
-        scopes: vec![HashMap::new()],
-        out,
-    };
+    let mut interp = Interp::new(program, out);
+    interp.statements(&program.statements).map_err(untag)?;
+    Ok(())
+}
+
+/// The result of one `test`.
+#[derive(Debug, Clone)]
+pub struct TestResult {
+    pub name: String,
+    /// Why it failed; `None` if it passed.
+    pub problem: Option<Diagnostic>,
+}
+
+/// Runs a program's tests. The program's own statements run first, without showing
+/// anything, so tests can use its values; then each test runs on its own.
+pub fn run_tests(program: &Program) -> R<Vec<TestResult>> {
+    let mut sink = std::io::sink();
+    let mut interp = Interp::new(program, &mut sink);
+    interp.statements(&program.statements).map_err(untag)?;
+    let mut results = Vec::new();
     for stmt in &program.statements {
-        match &stmt.kind {
-            StmtKind::Formula { name, params, body } => {
-                interp
-                    .formulas
-                    .entry(name.text.as_str())
-                    .or_insert((params.as_slice(), body));
-            }
-            StmtKind::Record { name, fields } => {
-                interp
-                    .records
-                    .entry(name.text.as_str())
-                    .or_insert(fields.as_slice());
-            }
-            StmtKind::Choice { options, .. } => {
-                interp
-                    .options
-                    .extend(options.iter().map(|o| o.text.as_str()));
-            }
-            _ => {}
+        if let StmtKind::Test { name, body } = &stmt.kind {
+            let depth = interp.scopes.len();
+            let outcome = interp.block(body, None);
+            interp.scopes.truncate(depth);
+            results.push(TestResult {
+                name: name.clone(),
+                problem: outcome.err().map(untag),
+            });
         }
     }
-    interp.statements(&program.statements)?;
-    Ok(())
+    Ok(results)
+}
+
+/// Shows names as people wrote them, without the tags that keep files apart.
+fn untag(mut d: Diagnostic) -> Diagnostic {
+    d.message = doll_syntax::untag(&d.message);
+    d.help = d.help.as_deref().map(doll_syntax::untag);
+    d
+}
+
+impl<'p, 'o> Interp<'p, 'o> {
+    fn new(program: &'p Program, out: &'o mut dyn Write) -> Interp<'p, 'o> {
+        let mut interp = Interp {
+            formulas: HashMap::new(),
+            records: HashMap::new(),
+            options: HashSet::new(),
+            scopes: vec![HashMap::new()],
+            out,
+            today: dates::today(),
+        };
+        for stmt in &program.statements {
+            match &stmt.kind {
+                StmtKind::Formula { name, params, body } => {
+                    interp
+                        .formulas
+                        .entry(name.text.as_str())
+                        .or_insert((params.as_slice(), body));
+                }
+                StmtKind::Record { name, fields } => {
+                    interp
+                        .records
+                        .entry(name.text.as_str())
+                        .or_insert(fields.as_slice());
+                }
+                StmtKind::Choice { options, .. } => {
+                    interp
+                        .options
+                        .extend(options.iter().map(|o| o.text.as_str()));
+                }
+                _ => {}
+            }
+        }
+        interp
+    }
 }
 
 enum Flow {
@@ -78,6 +127,8 @@ struct Interp<'p, 'o> {
     options: HashSet<&'p str>,
     scopes: Vec<HashMap<&'p str, Slot>>,
     out: &'o mut dyn Write,
+    /// The date the program started, so `today` is the same throughout one run.
+    today: i64,
 }
 
 fn problem(message: impl Into<String>, span: Span) -> Diagnostic {
@@ -255,9 +306,14 @@ impl<'p> Interp<'p, '_> {
         if let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
             return Ok(slot.value.clone());
         }
-        match self.options.get(name) {
-            Some(option) => Ok(Value::Choice(Rc::from(*option))),
-            None => Err(internal(span)),
+        if let Some(option) = self.options.get(name) {
+            return Ok(Value::Choice(Rc::from(*option)));
+        }
+        match name {
+            "pi" => Ok(Value::Decimal(hp::pi_dec())),
+            "e" => Ok(Value::Decimal(hp::e_dec())),
+            "today" => Ok(Value::Date(self.today)),
+            _ => Err(internal(span)),
         }
     }
 
@@ -337,6 +393,12 @@ impl<'p> Interp<'p, '_> {
             }
             StmtKind::ListBinding { name, items } => {
                 let mut values = items.iter().map(|e| self.expr(e)).collect::<R<Vec<_>>>()?;
+                // One item that is already a list names that list.
+                if let [Value::List(list)] = values.as_slice() {
+                    let list = Value::List(list.clone());
+                    self.define(name, list, None)?;
+                    return Ok(Flow::Next);
+                }
                 // Mixed whole and decimal items all become decimals.
                 if values.iter().any(|v| matches!(v, Value::Decimal(_)))
                     && values.iter().any(|v| matches!(v, Value::Whole(_)))
@@ -456,6 +518,8 @@ impl<'p> Interp<'p, '_> {
                 }
             }
             StmtKind::Formula { .. } | StmtKind::Record { .. } | StmtKind::Choice { .. } => {}
+            StmtKind::Use(_) | StmtKind::Test { .. } => {}
+            StmtKind::Expect(condition) => self.expect(condition)?,
             StmtKind::Answer(value) => return Ok(Flow::Answer(self.expr(value)?)),
             StmtKind::Fail(reason) => {
                 return match self.expr(reason)? {
@@ -477,6 +541,47 @@ impl<'p> Interp<'p, '_> {
             }
         }
         Ok(Flow::Next)
+    }
+
+    /// `expect condition;` stops the test if the condition is `no`, saying what each
+    /// side of a comparison was.
+    fn expect(&mut self, condition: &'p Expr) -> R<()> {
+        if let ExprKind::Binary { op, left, right } = &condition.kind
+            && matches!(
+                op,
+                BinaryOp::Equal
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Less
+                    | BinaryOp::Greater
+                    | BinaryOp::LessEqual
+                    | BinaryOp::GreaterEqual
+            )
+        {
+            let l = self.expr(left)?;
+            let r = self.expr(right)?;
+            let ord = self.compare(&l, &r, is_literal(left), is_literal(right), condition.span)?;
+            let holds = match op {
+                BinaryOp::Equal => ord == Ordering::Equal,
+                BinaryOp::NotEqual => ord != Ordering::Equal,
+                BinaryOp::Less => ord == Ordering::Less,
+                BinaryOp::Greater => ord == Ordering::Greater,
+                BinaryOp::LessEqual => ord != Ordering::Greater,
+                _ => ord != Ordering::Less,
+            };
+            if !holds {
+                return Err(problem(
+                    format!(
+                        "This expectation isn't met: the left side is {l} and the right side is {r}."
+                    ),
+                    condition.span,
+                ));
+            }
+            return Ok(());
+        }
+        if !self.yes_no(condition)? {
+            return Err(problem("This expectation isn't met.", condition.span));
+        }
+        Ok(())
     }
 
     fn yes_no(&mut self, e: &'p Expr) -> R<bool> {
@@ -575,7 +680,12 @@ impl<'p> Interp<'p, '_> {
             }
             ExprKind::Call { callee, args } => {
                 let values = args.iter().map(|a| self.expr(a)).collect::<R<Vec<_>>>()?;
-                self.call(&callee.text, values, args, span)?
+                if is_library(&callee.text) {
+                    self.library(&callee.text, values, args, span)?
+                        .map_err(|stop| problem(stop, span))?
+                } else {
+                    self.call(&callee.text, values, args, span)?
+                }
             }
             ExprKind::Round {
                 mode,
@@ -650,15 +760,91 @@ impl<'p> Interp<'p, '_> {
             },
             ExprKind::Construct { record, fields } => self.construct(record, fields, span)?,
             ExprKind::Missing => Value::Missing,
+            ExprKind::Date { year, month, day } => {
+                Value::Date(dates::from_civil(*year, *month, *day))
+            }
+            ExprKind::DateShift {
+                amount,
+                unit,
+                later,
+                date,
+            } => {
+                let n = self.count(amount, unit.word())?;
+                let Value::Date(d) = self.expr(date)? else {
+                    return Err(internal(date.span));
+                };
+                let n = if *later { n } else { -n };
+                let moved = match unit {
+                    DateUnit::Days => d.checked_add(n),
+                    DateUnit::Weeks => n.checked_mul(7).and_then(|w| d.checked_add(w)),
+                    DateUnit::Months => dates::add_months(d, n),
+                    DateUnit::Years => n.checked_mul(12).and_then(|m| dates::add_months(d, m)),
+                };
+                match moved {
+                    Some(m) if (dates::FIRST..=dates::LAST).contains(&m) => Value::Date(m),
+                    _ => {
+                        return Err(problem(
+                            "This date would be outside the years 0001 to 9999.",
+                            span,
+                        ));
+                    }
+                }
+            }
+            ExprKind::DaysBetween { from, to } => {
+                let (Value::Date(a), Value::Date(b)) = (self.expr(from)?, self.expr(to)?) else {
+                    return Err(internal(span));
+                };
+                Value::Whole(b - a)
+            }
+            ExprKind::BusinessDay(date) => match self.expr(date)? {
+                Value::Date(d) => Value::YesNo(dates::weekday(d) <= 5),
+                _ => return Err(internal(span)),
+            },
+            ExprKind::DatePart { part, date } => match self.expr(date)? {
+                Value::Date(d) => {
+                    let (y, m, day) = dates::to_civil(d);
+                    Value::Whole(match part {
+                        DatePart::Year => i64::from(y),
+                        DatePart::Month => i64::from(m),
+                        DatePart::Day => i64::from(day),
+                    })
+                }
+                _ => return Err(internal(span)),
+            },
+            ExprKind::NewRandom(seed) => {
+                let s = self.count(seed, "random with seed")?;
+                Value::Random(rng::Rng::new(s))
+            }
+            ExprKind::NextRandom {
+                distribution,
+                generator,
+            } => {
+                let slot = self
+                    .scopes
+                    .iter_mut()
+                    .rev()
+                    .find_map(|s| s.get_mut(generator.text.as_str()))
+                    .ok_or_else(|| internal(span))?;
+                let Value::Random(r) = &mut slot.value else {
+                    return Err(internal(span));
+                };
+                Value::Approx(match distribution {
+                    Distribution::Normal => r.normal(),
+                    Distribution::Uniform => r.uniform(),
+                })
+            }
             ExprKind::IsMissing { value, negated } => {
                 let missing = matches!(self.expr(value)?, Value::Missing);
                 Value::YesNo(missing != *negated)
             }
-            ExprKind::OrElse { value, fallback } => match self.expr(value)? {
-                Value::Missing | Value::Failed(_) => self.expr(fallback)?,
-                v => v,
+            ExprKind::OrElse { value, fallback } => match self.expr_or_stop(value)? {
+                Ok(Value::Missing | Value::Failed(_)) | Err(_) => self.expr(fallback)?,
+                Ok(v) => v,
             },
-            ExprKind::OrStop(value) => match self.expr(value)? {
+            ExprKind::OrStop(value) => match self
+                .expr_or_stop(value)?
+                .map_err(|stop| problem(stop, span))?
+            {
                 Value::Failed(reason) => {
                     let who = match &value.kind {
                         ExprKind::Call { callee, .. } => format!("`{}`", callee.text),
@@ -677,6 +863,58 @@ impl<'p> Interp<'p, '_> {
                 }
                 v => v,
             },
+        })
+    }
+
+    /// Evaluates an expression; a call to one of Doll's own functions that has no
+    /// answer for its inputs gives `Err(reason)` instead of stopping the program.
+    fn expr_or_stop(&mut self, e: &'p Expr) -> R<Result<Value, stdlib::Stop>> {
+        if let ExprKind::Call { callee, args } = &e.kind
+            && is_library(&callee.text)
+        {
+            let values = args.iter().map(|a| self.expr(a)).collect::<R<Vec<_>>>()?;
+            return self.library(&callee.text, values, args, e.span);
+        }
+        self.expr(e).map(Ok)
+    }
+
+    fn library(
+        &mut self,
+        name: &str,
+        values: Vec<Value>,
+        exprs: &'p [Expr],
+        span: Span,
+    ) -> R<Result<Value, stdlib::Stop>> {
+        if name == "min" || name == "max" {
+            let mut best = values[0].clone();
+            let mut best_lit = is_literal(&exprs[0]);
+            for (v, e) in values.iter().zip(exprs).skip(1) {
+                let lit = is_literal(e);
+                let ord = self.compare(v, &best, lit, best_lit, span)?;
+                let better = if name == "max" {
+                    ord == Ordering::Greater
+                } else {
+                    ord == Ordering::Less
+                };
+                // Keep the kind both sides share, as calculations do.
+                let (b, c) = adapt(best.clone(), v.clone(), best_lit, lit);
+                if better {
+                    best = c;
+                    best_lit = lit;
+                } else {
+                    best = b;
+                }
+            }
+            return Ok(Ok(best));
+        }
+        let (module, base) = match doll_syntax::library::split_tagged(name) {
+            Some((m, b)) => (m, b),
+            None => ("", name),
+        };
+        let result = stdlib::call(module, base, &values);
+        Ok(match result {
+            Ok(v) => Ok(exact_money(v, span)?),
+            Err(stop) => Err(stop),
         })
     }
 
@@ -829,6 +1067,16 @@ impl<'p> Interp<'p, '_> {
         if kind == Aggregate::Count {
             return Ok(Value::Whole(items.len() as i64));
         }
+        if matches!(
+            kind,
+            Aggregate::Median
+                | Aggregate::StandardDeviation
+                | Aggregate::Variance
+                | Aggregate::Range
+                | Aggregate::Quartiles
+        ) {
+            return stdlib::list_statistic(kind.word(), items).map_err(|stop| problem(stop, span));
+        }
         let Some(first) = items.first().cloned() else {
             return match kind {
                 // An empty list has no largest or smallest item.
@@ -961,15 +1209,13 @@ impl<'p> Interp<'p, '_> {
             BinaryOp::Multiply => a.checked_mul(b).map_err(err),
             BinaryOp::Divide => a.checked_div(b).map_err(err),
             _ => {
-                let n = b.to_i64().ok_or_else(|| {
-                    problem("An exact power must be a whole number in Doll.", span).with_help(
-                        "for a power with a fraction, use approximate numbers: `(x as approximate) ^ 0.5`",
-                    )
-                })?;
-                if a.is_zero() && n < 0 {
+                if b.to_i64().is_some_and(|n| n < 0) && a.is_zero() {
                     return Err(arith_error(ArithError::DivideByZero, span));
                 }
-                a.pow(n).map_err(err)
+                hp::power(a, b).map_err(|e| match e {
+                    hp::MathError::Domain(m) => problem(m, span),
+                    hp::MathError::Overflow => arith_error(ArithError::Overflow, span),
+                })
             }
         }
     }
@@ -985,9 +1231,18 @@ impl<'p> Interp<'p, '_> {
             (Approx(a), Approx(b)) => a.partial_cmp(b).ok_or_else(|| internal(span))?,
             (Text(a), Text(b)) | (Choice(a), Choice(b)) => a.cmp(b),
             (YesNo(a), YesNo(b)) => a.cmp(b),
+            (Date(a), Date(b)) => a.cmp(b),
             _ => return Err(internal(span)),
         })
     }
+}
+
+/// Whether `name` is one of Doll's own functions rather than a formula of the program.
+fn is_library(name: &str) -> bool {
+    doll_syntax::library::CORE_FUNCTIONS.contains(&name)
+        && name != "quotient"
+        && name != "remainder"
+        || doll_syntax::library::split_tagged(name).is_some()
 }
 
 /// A short description of an expression for messages: its name, if it has one.

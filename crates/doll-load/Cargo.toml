@@ -1,0 +1,15 @@
+[package]
+name = "doll-load"
+description = "Loads a Doll program and the files and standard library modules it uses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doll-syntax = { path = "../doll-syntax" }
+doll-types = { path = "../doll-types" }
+
+[lints]
+workspace = true

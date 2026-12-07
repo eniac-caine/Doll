@@ -19,6 +19,9 @@ pub enum Value {
     Record(Rc<Record>),
     /// An option of a choice, by name.
     Choice(Rc<str>),
+    /// Days since 1970-01-01.
+    Date(i64),
+    Random(crate::rng::Rng),
     Missing,
     /// The reason a formula gave with `fail`. It never outlives the `or else` or
     /// `or stop` that handles it.
@@ -75,7 +78,7 @@ impl fmt::Display for Value {
             }
             // Written the way it is made: `Account with id "SB-1001", balance 10000.00 USD`.
             Value::Record(r) => {
-                write!(f, "{} with ", r.name)?;
+                write!(f, "{} with ", doll_syntax::display_name(&r.name))?;
                 for (i, (name, value)) in r.fields.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -88,7 +91,9 @@ impl fmt::Display for Value {
                 }
                 Ok(())
             }
-            Value::Choice(option) => write!(f, "{option}"),
+            Value::Choice(option) => write!(f, "{}", doll_syntax::display_name(option)),
+            Value::Date(d) => write!(f, "{}", crate::dates::format(*d)),
+            Value::Random(_) => write!(f, "a random generator"),
             Value::Missing => write!(f, "missing"),
             Value::Failed(reason) => write!(f, "failed: {reason}"),
         }

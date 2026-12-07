@@ -1,0 +1,23 @@
+// mortgage.doll: uses another file, and the finance module.
+
+use "lib/loans.doll";
+use amortisation from finance;
+
+home is Loan with amount 200_000 USD, yearly_rate 6%, months 360;
+payment is monthly_payment(home);
+show "Monthly payment:", payment;                    // 1199.10 USD
+show "Longest term allowed:", max_term, "months";
+
+schedule are amortisation(home.amount, home.yearly_rate / 12, home.months);
+first is item 1 of schedule;
+last is item count of schedule of schedule;
+show "First month:", first.interest, "interest,", first.principal, "principal";
+show "Last month:", last.payment, "paid, balance", last.balance;
+
+test "the schedule pays off the loan" {
+    expect last.balance == 0 USD;
+}
+
+test "the first payment matches the formula" {
+    expect first.payment == payment;
+}

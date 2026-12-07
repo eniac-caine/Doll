@@ -123,3 +123,54 @@ fn build_with_output_path() {
         .expect("run the built program");
     assert_eq!(text(&run.stdout), "2\n");
 }
+
+#[test]
+fn test_runs_a_programs_tests() {
+    let mortgage = examples().join("mortgage.doll");
+    let out = doll(&["test", mortgage.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    assert!(
+        shown.contains("✓ the schedule pays off the loan"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("3 tests passed\n"), "{shown}");
+
+    let dir = Scratch::new("test-fail");
+    let source = dir.file(
+        "t.doll",
+        "x is 2;\ntest \"x is three\" {\n    expect x == 3;\n}\n",
+    );
+    let out = doll(&["test", source.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = text(&out.stdout);
+    assert!(shown.contains("✗ x is three"), "{shown}");
+    assert!(
+        shown.contains("the left side is 2 and the right side is 3"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("0 tests passed, 1 failed\n"), "{shown}");
+}
+
+#[test]
+fn build_carries_every_file_of_the_program() {
+    let dir = Scratch::new("build-modules");
+    std::fs::create_dir_all(dir.0.join("lib")).unwrap();
+    dir.file(
+        "lib/tax.doll",
+        "shared formula with_tax(amount as money) { answer amount * (1 + 18%); }\n",
+    );
+    let source = dir.file(
+        "main.doll",
+        "use \"lib/tax.doll\";\nshow with_tax(100 INR);\n",
+    );
+    let program = dir.0.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    let out = doll(&["build", source.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::remove_dir_all(dir.0.join("lib")).unwrap();
+    std::fs::remove_file(&source).unwrap();
+    let run = Command::new(&program)
+        .output()
+        .expect("run the built program");
+    assert_eq!(text(&run.stdout), "118.00 INR\n", "{}", text(&run.stderr));
+}

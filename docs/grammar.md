@@ -1,6 +1,6 @@
-# Doll grammar: version 0.2
+# Doll grammar: version 0.3
 
-This document defines exactly which programs version 0.2 accepts. It is the reference for
+This document defines exactly which programs version 0.3 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -83,8 +83,9 @@ CURRENCY = "A"…"Z" "A"…"Z" "A"…"Z" ;   (exactly three capital letters)
 DATE = digit digit digit digit "-" digit digit "-" digit digit ;   (no spaces)
 ```
 
-`2026-12-03` is one date token. Dates become usable in version 0.3; until then, the parser
-reports that they aren't available yet. To subtract numbers, put spaces around `-`.
+`2026-12-03` is one date token: year, month, day, in the proleptic Gregorian calendar from
+0001-01-01 to 9999-12-31. A date that doesn't exist, such as `2026-02-30`, is reported with
+the number of days that month has. To subtract numbers, put spaces around `-`.
 
 ### 2.6 Text
 
@@ -117,10 +118,13 @@ The lexer gives a helpful error for symbols Doll doesn't use:
 ## 3. Programs and statements
 
 ```
-program   = { statement } EOF ;
+program   = { [ "shared" ] statement } EOF ;
 block     = "{" { statement } "}" ;
 
-statement = binding
+statement = use
+          | test
+          | expect
+          | binding
           | list_binding
           | variable
           | reassign
@@ -164,12 +168,23 @@ field    = NAME "as" type [ decimals ] ";" ;
 choice   = "choice" NAME "is" NAME { "," NAME } ";" ;
 
 show     = "show" expr { "," expr } ";" ;
+
+use      = "use" TEXT [ "as" NAME ] ";"
+         | "use" NAME [ "as" NAME ] ";"
+         | "use" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "from" ( TEXT | NAME ) ";" ;
+test     = "test" TEXT block ;
+expect   = "expect" expr ";" ;
 ```
+
+In `use`, a `TEXT` is a file path, relative to the file with the `use`, and a lone `NAME`
+is a standard library module (`maths`, `stats`, `random`, `finance`). `use x as y;` uses
+module `x` under the name `y`; `use x as y from …;` brings in one name under another.
 
 **Rules checked by the parser**
 
-- `formula`, `record` and `choice` may only appear at the top level of a file, not inside a block.
-- `answer` and `fail` may only appear inside a formula.
+- `formula`, `record`, `choice`, `test` and `use` may only appear at the top level of a file, not inside a block.
+- `answer` and `fail` may only appear inside a formula; `expect` only inside a test.
+- `shared` goes before a formula, record, choice, or a value named with `is` or `are`.
 - The `NUMBER` in `with N decimals` is a whole number from 0 to 30.
 - In `check`, the `otherwise` arm must come last.
 - A `list_binding` with a single expression is valid when that expression produces a
@@ -180,11 +195,12 @@ show     = "show" expr { "," expr } ";" ;
 ```
 type      = base_type [ "or" "missing" ] ;
 base_type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" | "yes_no"
+          | "date" | "random"
           | "list" "of" base_type
-          | NAME ;
+          | NAME [ "." NAME ] ;
 ```
 
-A `NAME` here is a record or a choice. Whether it exists is checked by the type checker,
+A `NAME` here is a record or a choice; `loans.Loan` is one from a file used with `as`. Whether it exists is checked by the type checker,
 so records and choices can be used before the line that defines them.
 
 ## 5. Expressions
@@ -229,16 +245,21 @@ postfix    = primary { "as" type | "." NAME } ;
 primary    = NUMBER [ CURRENCY ]
            | PERCENT
            | TEXT
+           | DATE
            | "yes" | "no"
            | "missing"
            | NAME
-           | NAME "(" [ expr { "," expr } ] ")"
-           | NAME "with" NAME or_expr { "," NAME or_expr }
+           | qualified "(" [ expr { "," expr } ] ")"
+           | qualified "with" NAME or_expr { "," NAME or_expr }
            | "(" expr ")"
            | phrase ;
+
+qualified  = NAME [ "." NAME ] ;
 ```
 
-- A call is a `NAME` followed directly by `( … )`.
+- A call is a `NAME` followed directly by `( … )`. `loans.monthly_payment(…)` calls a
+  formula from a file used with `as`; `loans.max_term` (a `.field` in the grammar) reads
+  one of its shared values.
 - A record is made with its name, `with`, and each field followed by its value:
   `Account with id "SB-1001", balance 10 USD`. `with` starts a record only when a field
   name follows it; `price with 2 decimals` is a declaration (§3).
@@ -260,11 +281,27 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "split" sum "into" primary
        | "item" sum "of" primary
        | aggregate "of" primary
-       | "value" "of" primary ;
+       | "value" "of" primary
+       | ( "year" | "month" | "day" ) "of" primary
+       | "days" "between" sum "and" sum
+       | "is" "business" "day" primary
+       | "random" "with" "seed" primary
+       | "next" ( "normal" | "uniform" ) "from" NAME ;
 
 mode      = "half" "up" | "up" | "down" ;
-aggregate = "total" | "average" | "largest" | "smallest" | "count" ;
+aggregate = "total" | "average" | "largest" | "smallest" | "count" | "median"
+          | "standard" "deviation" | "variance" | "range" | "quartiles" ;
 ```
+
+**Moving a date** is written after a calculation, at the level of comparisons:
+
+```
+comparison = sum [ unit ( "after" | "before" ) sum ] [ … ] ;
+unit       = "day" | "days" | "week" | "weeks" | "month" | "months" | "year" | "years" ;
+```
+
+So `30 days after invoice_date` and `n * 2 months before d` read as written, and
+`days between a and b > 0` compares the number of days.
 
 | You write | It means |
 |---|---|
@@ -283,7 +320,6 @@ These forms are reserved and the parser reports "not available until version X":
 
 | Form | Version |
 |---|---|
-| dates, `use`, `shared`, `test`, `expect` | 0.3 |
 | `derivative of`, `integral of`, `solve`, `matrix` | 0.4 |
 | `realtime` | 0.6 |
 

@@ -20,14 +20,32 @@ pub struct Parsed {
 
 /// Parses a whole source file.
 pub fn parse(source: &str) -> Parsed {
-    let lexed = lex(source);
+    parse_at(source, 0)
+}
+
+/// Parses a source file whose text starts at byte `base` of a larger text that holds
+/// several files. Every span in the result is shifted by `base`.
+pub fn parse_at(source: &str, base: usize) -> Parsed {
+    let mut lexed = lex(source);
+    let shift = |s: &mut Span| {
+        s.start += base;
+        s.end += base;
+    };
+    for t in &mut lexed.tokens {
+        shift(&mut t.span);
+    }
+    for d in &mut lexed.diagnostics {
+        shift(&mut d.span);
+    }
     let mut p = Parser {
         src: source,
+        base,
         tokens: lexed.tokens,
         pos: 0,
         diagnostics: lexed.diagnostics,
         block_depth: 0,
         formula_depth: 0,
+        test_depth: 0,
         nesting: 0,
         item_index: 0,
     };
@@ -50,11 +68,14 @@ const MAX_NESTING: usize = 64;
 
 struct Parser<'a> {
     src: &'a str,
+    /// Where `src` starts in the combined text all spans refer to.
+    base: usize,
     tokens: Vec<Token>,
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     block_depth: usize,
     formula_depth: usize,
+    test_depth: usize,
     nesting: usize,
     /// Above zero while parsing the index of `item … of`, where `name of` ends the index.
     item_index: usize,
@@ -77,7 +98,7 @@ impl<'a> Parser<'a> {
     }
 
     fn text(&self, token: &Token) -> &'a str {
-        &self.src[token.span.start..token.span.end]
+        &self.src[token.span.start - self.base..token.span.end - self.base]
     }
 
     fn at_kw(&self, k: K) -> bool {
@@ -106,7 +127,7 @@ impl<'a> Parser<'a> {
     /// The end of the last token consumed.
     fn prev_end(&self) -> usize {
         if self.pos == 0 {
-            0
+            self.base
         } else {
             self.tokens[self.pos - 1].span.end
         }
@@ -327,6 +348,46 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Formula) => self.formula_stmt(top_level)?,
             T::Keyword(K::Answer) => self.answer_stmt()?,
             T::Keyword(K::Fail) => self.fail_stmt()?,
+            T::Keyword(K::Use) => self.use_stmt(top_level)?,
+            T::Keyword(K::Test) => self.test_stmt(top_level)?,
+            T::Keyword(K::Expect) => self.expect_stmt()?,
+            T::Keyword(K::Shared) => {
+                let keyword = self.advance().span;
+                if !top_level {
+                    self.report(
+                        keyword,
+                        "Only names at the top level of a file can be `shared`.",
+                        Some("move the definition to the top level of the file."),
+                    );
+                }
+                let shareable = matches!(
+                    self.kind(),
+                    T::Keyword(K::Formula | K::Record | K::Choice) | T::Name
+                );
+                if !shareable {
+                    let found = self.describe_current();
+                    return Err(self.error_here(
+                        format!("`shared` goes before a formula, record, choice or value, but found {found}."),
+                        Some("write `shared formula …`, `shared record …` or `shared rate is 5%;`."),
+                    ));
+                }
+                let Some(mut inner) = self.statement(top_level)? else {
+                    return Ok(None);
+                };
+                if matches!(
+                    inner.kind,
+                    StmtKind::Variable { .. } | StmtKind::Reassign { .. }
+                ) {
+                    self.report(
+                        inner.span,
+                        "Only values named with `is` or `are` can be shared, because shared values never change.",
+                        None,
+                    );
+                }
+                inner.shared = true;
+                inner.span = self.span_from(start);
+                return Ok(Some(inner));
+            }
             T::Keyword(K::Record) => self.record_stmt(top_level)?,
             T::Keyword(K::Choice) => self.choice_stmt(top_level)?,
             T::Keyword(K::Show) => self.show_stmt()?,
@@ -334,10 +395,6 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Subtract) => self.subtract_stmt()?,
             T::Name => self.name_stmt()?,
 
-            T::Keyword(k @ (K::Use | K::Shared | K::Test | K::Expect)) => {
-                let span = self.peek().span;
-                return Err(self.not_yet(span, &format!("`{}`", k.as_str()), "0.3"));
-            }
             T::Keyword(K::Realtime) => {
                 let span = self.peek().span;
                 return Err(self.not_yet(span, "`realtime`", "0.6"));
@@ -382,6 +439,7 @@ impl<'a> Parser<'a> {
         Ok(Some(Stmt {
             kind: stmt,
             span: self.span_from(start),
+            shared: false,
         }))
     }
 
@@ -756,6 +814,113 @@ impl<'a> Parser<'a> {
         Ok(StmtKind::Fail(reason))
     }
 
+    fn use_stmt(&mut self, top_level: bool) -> PResult<StmtKind> {
+        let keyword = self.advance().span;
+        if !top_level {
+            self.report(
+                keyword,
+                "`use` can only be written at the top level of a file.",
+                Some("move it to the top of the file."),
+            );
+        }
+        let help = "write `use \"loans.doll\";`, `use maths;` or `use sin, cos from maths;`.";
+        // `use "file.doll" [as x];`
+        if let T::Text(path) = self.kind().clone() {
+            let span = self.advance().span;
+            let alias = self.use_alias()?;
+            self.expect_semicolon();
+            return Ok(StmtKind::Use(Use {
+                names: Vec::new(),
+                source: UseSource::File { path, span },
+                alias,
+            }));
+        }
+        let first = self.expect_name("a file in quotes, a module or a name")?;
+        // `use maths [as m];`
+        if matches!(self.kind(), T::Semicolon | T::Eof)
+            || (self.at_kw(K::As) && *self.nth_kind(2) != T::Name && !self.nth_is_word(2, "from"))
+        {
+            let alias = self.use_alias()?;
+            self.expect_semicolon();
+            return Ok(StmtKind::Use(Use {
+                names: Vec::new(),
+                source: UseSource::Module(first),
+                alias,
+            }));
+        }
+        // `use a [as b], c from "file.doll";`
+        let mut names = Vec::new();
+        let mut current = first;
+        loop {
+            let alias = self.use_alias()?;
+            names.push((current, alias));
+            if *self.kind() == T::Comma {
+                self.advance();
+                current = self.expect_name("a name")?;
+            } else {
+                break;
+            }
+        }
+        self.expect_word("from", Some(help))?;
+        let source = if let T::Text(path) = self.kind().clone() {
+            let span = self.advance().span;
+            UseSource::File { path, span }
+        } else {
+            UseSource::Module(self.expect_name("a file in quotes or a module")?)
+        };
+        self.expect_semicolon();
+        Ok(StmtKind::Use(Use {
+            names,
+            source,
+            alias: None,
+        }))
+    }
+
+    fn use_alias(&mut self) -> PResult<Option<Name>> {
+        if self.at_kw(K::As) {
+            self.advance();
+            Ok(Some(self.expect_name("a name after `as`")?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn test_stmt(&mut self, top_level: bool) -> PResult<StmtKind> {
+        let keyword = self.advance().span;
+        self.top_level_only(keyword, "test", top_level);
+        let name = match self.kind().clone() {
+            T::Text(name) => {
+                self.advance();
+                name
+            }
+            _ => {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("A test needs a name in quotes, but found {found}."),
+                    Some("write `test \"payment matches the bank\" { expect …; }`."),
+                ));
+            }
+        };
+        self.test_depth += 1;
+        let body = self.block("test \"name\"");
+        self.test_depth -= 1;
+        Ok(StmtKind::Test { name, body: body? })
+    }
+
+    fn expect_stmt(&mut self) -> PResult<StmtKind> {
+        let span = self.advance().span;
+        if self.test_depth == 0 {
+            self.report(
+                span,
+                "`expect` can only be used inside a test.",
+                Some("write `test \"name\" { expect …; }`."),
+            );
+        }
+        let condition = self.expr()?;
+        self.expect_semicolon();
+        Ok(StmtKind::Expect(condition))
+    }
+
     fn top_level_only(&mut self, keyword: Span, what: &str, top_level: bool) {
         if !top_level {
             self.report(
@@ -871,6 +1036,8 @@ impl<'a> Parser<'a> {
             (T::Name, "percent") => TypeKind::Percent,
             (T::Name, "text") => TypeKind::Text,
             (T::Name, "yes_no") => TypeKind::YesNo,
+            (T::Name, "date") => TypeKind::Date,
+            (T::Name, "random") => TypeKind::Random,
             (T::Name, "list") => {
                 self.advance();
                 self.expect_kw(K::Of, Some("write `list of money`."))?;
@@ -887,8 +1054,23 @@ impl<'a> Parser<'a> {
                     Some("the kind for yes/no values is written `yes_no`."),
                 ));
             }
-            // A record or choice; the type checker makes sure it exists.
-            (T::Name, name) => TypeKind::Named(name.to_string()),
+            // A record or choice, perhaps from another file (`loans.Loan`); the type
+            // checker makes sure it exists.
+            (T::Name, name) => {
+                if *self.nth_kind(1) == T::Dot && *self.nth_kind(2) == T::Name {
+                    let qualified =
+                        format!("{name}.{}", self.text(&self.tokens[self.pos + 2].clone()));
+                    self.advance();
+                    self.advance();
+                    self.advance();
+                    return Ok(Type {
+                        kind: TypeKind::Named(qualified),
+                        decimals: None,
+                        span: self.span_from(start),
+                    });
+                }
+                TypeKind::Named(name.to_string())
+            }
             _ => {
                 let found = self.describe_current();
                 return Err(self.error_here(
@@ -1004,7 +1186,26 @@ impl<'a> Parser<'a> {
     }
 
     fn comparison(&mut self) -> PResult<Expr> {
-        let left = self.sum()?;
+        let mut left = self.sum()?;
+        // `30 days after invoice_date`
+        if *self.kind() == T::Name
+            && (self.nth_is_word(1, "after") || self.nth_is_word(1, "before"))
+            && let Some(unit) = DateUnit::from_word(self.text(&self.peek().clone()))
+        {
+            self.advance();
+            let later = self.at_word("after");
+            self.advance();
+            let date = self.sum()?;
+            left = Expr {
+                span: Span::new(left.span.start, date.span.end),
+                kind: ExprKind::DateShift {
+                    amount: Box::new(left),
+                    unit,
+                    later,
+                    date: Box::new(date),
+                },
+            };
+        }
         if self.at_kw(K::Is) {
             return self.is_missing(left);
         }
@@ -1190,7 +1391,17 @@ impl<'a> Parser<'a> {
                 self.advance();
                 ExprKind::Missing
             }
-            T::Date => return Err(self.not_yet(t.span, "A date", "0.3")),
+            T::Date => {
+                self.advance();
+                self.date_literal(&t)?
+            }
+            T::Keyword(K::Is) if self.nth_is_word(1, "business") && self.nth_is_word(2, "day") => {
+                self.advance();
+                self.advance();
+                self.advance();
+                let date = self.primary()?;
+                ExprKind::BusinessDay(Box::new(date))
+            }
             T::Currency => {
                 let code = self.text(&t);
                 let help = format!("put an amount before it, such as `10 {code}`.");
@@ -1221,10 +1432,107 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn date_literal(&mut self, t: &Token) -> PResult<ExprKind> {
+        let text = self.text(t);
+        let year: i32 = text[0..4].parse().unwrap_or(0);
+        let month: u32 = text[5..7].parse().unwrap_or(0);
+        let day: u32 = text[8..10].parse().unwrap_or(0);
+        if !(1..=12).contains(&month) {
+            return Err(self.error(
+                t.span,
+                format!("{text} isn't a real date: there is no month {month}."),
+                Some("dates are written year-month-day, such as `2026-12-03`."),
+            ));
+        }
+        let days = days_in_month(year, month);
+        if day == 0 || day > days {
+            const MONTHS: [&str; 12] = [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ];
+            return Err(self.error(
+                t.span,
+                format!(
+                    "{text} isn't a real date: {} {year} has {days} days.",
+                    MONTHS[month as usize - 1]
+                ),
+                None,
+            ));
+        }
+        if year == 0 {
+            return Err(self.error(t.span, "Years start at 0001.", None));
+        }
+        Ok(ExprKind::Date { year, month, day })
+    }
+
     /// A primary expression that starts with a name: a plain name, a call, or a phrase
     /// such as `total of sales` or `item 2 of payments`.
     fn name_primary(&mut self, t: &Token) -> PResult<ExprKind> {
         let word = self.text(t);
+
+        // `standard deviation of sales`
+        if word == "standard"
+            && self.nth_is_word(1, "deviation")
+            && *self.nth_kind(2) == T::Keyword(K::Of)
+        {
+            self.advance();
+            self.advance();
+            self.advance();
+            let list = self.primary()?;
+            return Ok(ExprKind::Aggregate {
+                kind: Aggregate::StandardDeviation,
+                list: Box::new(list),
+            });
+        }
+        // `days between a and b`
+        if word == "days" && self.nth_is_word(1, "between") {
+            self.advance();
+            self.advance();
+            let from = self.sum()?;
+            self.expect_kw(K::And, Some("write `days between start and end`."))?;
+            let to = self.sum()?;
+            return Ok(ExprKind::DaysBetween {
+                from: Box::new(from),
+                to: Box::new(to),
+            });
+        }
+        // `random with seed 42`
+        if word == "random" && self.nth_is_word(1, "with") && self.nth_is_word(2, "seed") {
+            self.advance();
+            self.advance();
+            self.advance();
+            let seed = self.primary()?;
+            return Ok(ExprKind::NewRandom(Box::new(seed)));
+        }
+        // `next normal from rng`
+        if word == "next"
+            && (self.nth_is_word(1, "normal") || self.nth_is_word(1, "uniform"))
+            && self.nth_is_word(2, "from")
+        {
+            self.advance();
+            let distribution = if self.at_word("normal") {
+                Distribution::Normal
+            } else {
+                Distribution::Uniform
+            };
+            self.advance();
+            self.advance();
+            let generator = self.expect_name("the name of a random generator")?;
+            return Ok(ExprKind::NextRandom {
+                distribution,
+                generator,
+            });
+        }
 
         if *self.nth_kind(1) == T::Keyword(K::Of) {
             if let Some(kind) = Aggregate::from_word(word) {
@@ -1248,8 +1556,25 @@ impl<'a> Parser<'a> {
             ) {
                 return Err(self.not_yet(t.span, &format!("`{word} of`"), "0.4"));
             }
+            let part = match word {
+                "year" => Some(DatePart::Year),
+                "month" => Some(DatePart::Month),
+                "day" => Some(DatePart::Day),
+                _ => None,
+            };
+            if let Some(part) = part
+                && self.item_index == 0
+            {
+                self.advance();
+                self.advance();
+                let date = self.primary()?;
+                return Ok(ExprKind::DatePart {
+                    part,
+                    date: Box::new(date),
+                });
+            }
             if word != "item" && self.item_index == 0 {
-                let help = "the phrases are `total of`, `average of`, `largest of`, `smallest of`, `count of`, `item … of` and `value of`.";
+                let help = "the phrases are `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `item … of`, `value of` and `year of`, `month of`, `day of`.";
                 return Err(self.error(
                     t.span,
                     format!("`{word} of …` isn't something Doll knows."),
@@ -1282,11 +1607,29 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let name = Name {
-            text: word.to_string(),
-            span: t.span,
+        // `loans.monthly_payment(…)` and `loans.Loan with …`: a name from a module used
+        // with `as`.
+        let qualified = *self.nth_kind(1) == T::Dot
+            && *self.nth_kind(2) == T::Name
+            && (*self.nth_kind(3) == T::LParen
+                || (self.nth_is_word(3, "with") && *self.nth_kind(4) == T::Name));
+        let name = if qualified {
+            let member = self.tokens[self.pos + 2].clone();
+            let text = format!("{word}.{}", self.text(&member));
+            self.advance();
+            self.advance();
+            self.advance();
+            Name {
+                text,
+                span: Span::new(t.span.start, member.span.end),
+            }
+        } else {
+            self.advance();
+            Name {
+                text: word.to_string(),
+                span: t.span,
+            }
         };
-        self.advance();
 
         if *self.kind() == T::LParen {
             self.advance();
@@ -1410,6 +1753,17 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Days in a month of the proleptic Gregorian calendar.
+pub fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
 /// Whether a token can begin a value.
 fn starts_value(kind: &T) -> bool {
     matches!(
@@ -1420,6 +1774,7 @@ fn starts_value(kind: &T) -> bool {
             | T::Name
             | T::LParen
             | T::Minus
+            | T::Date
             | T::Keyword(K::Yes | K::No | K::Missing | K::Not | K::Round | K::Convert | K::Split)
     )
 }
@@ -1829,14 +2184,6 @@ mod tests {
     #[test]
     fn later_features_say_when_they_arrive() {
         assert_eq!(
-            problems("d is 2026-12-03;"),
-            vec!["A date isn't available yet: it arrives in Doll 0.3."]
-        );
-        assert_eq!(
-            problems("use \"loans.doll\";"),
-            vec!["`use` isn't available yet: it arrives in Doll 0.3."]
-        );
-        assert_eq!(
             problems("s is derivative of x ^ 2 by x at 1;"),
             vec!["`derivative of` isn't available yet: it arrives in Doll 0.4."]
         );
@@ -1864,5 +2211,114 @@ mod tests {
             problems(&src),
             vec!["This calculation is nested too deeply."]
         );
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(expr("2026-12-03"), "2026-12-03");
+        assert_eq!(
+            expr("30 days after invoice_date"),
+            "(after 30 days invoice_date)"
+        );
+        assert_eq!(expr("n * 2 months before d"), "(before (* n 2) months d)");
+        assert_eq!(expr("days between a and b"), "(days-between a b)");
+        assert_eq!(expr("days between a and b > 0"), "(> (days-between a b) 0)");
+        assert_eq!(expr("is business day d"), "(business-day d)");
+        assert_eq!(expr("year of d + 1"), "(+ (year d) 1)");
+        assert_eq!(expr("item day of xs"), "(item day xs)");
+        assert_eq!(
+            problems("d is 2026-02-30;"),
+            vec!["2026-02-30 isn't a real date: February 2026 has 28 days."]
+        );
+        assert_eq!(
+            problems("d is 2026-13-01;"),
+            vec!["2026-13-01 isn't a real date: there is no month 13."]
+        );
+        ok("d is 2024-02-29;");
+    }
+
+    #[test]
+    fn modules_and_tests() {
+        let p = ok("use \"loans.doll\";\n\
+                    use \"tax/india.doll\" as india;\n\
+                    use monthly_payment, Loan as L from \"loans.doll\";\n\
+                    use maths;\n\
+                    use finance as fin;\n\
+                    use sin, cos from maths;\n\
+                    shared rate is 5%;\n\
+                    shared formula f(x) { answer x; }\n\
+                    test \"f works\" { expect f(1) == 1; }");
+        let uses: Vec<String> = p
+            .statements
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StmtKind::Use(u) => Some(format!(
+                    "{}|{}|{}",
+                    u.names
+                        .iter()
+                        .map(|(n, a)| match a {
+                            Some(a) => format!("{} as {}", n.text, a.text),
+                            None => n.text.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    match &u.source {
+                        UseSource::File { path, .. } => format!("file {path}"),
+                        UseSource::Module(m) => format!("module {}", m.text),
+                    },
+                    u.alias.as_ref().map_or("", |a| a.text.as_str())
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            uses,
+            vec![
+                "|file loans.doll|",
+                "|file tax/india.doll|india",
+                "monthly_payment,Loan as L|file loans.doll|",
+                "|module maths|",
+                "|module finance|fin",
+                "sin,cos|module maths|",
+            ]
+        );
+        assert!(p.statements[6].shared && p.statements[7].shared);
+        assert!(matches!(p.statements[8].kind, StmtKind::Test { .. }));
+        assert_eq!(
+            expr("india.gst_for(1000 INR)"),
+            "(call india.gst_for 1000 INR)"
+        );
+        assert_eq!(
+            expr("fin.Installment with number 1"),
+            "(new fin.Installment (number 1))"
+        );
+        assert_eq!(expr("fin.call"), "(. fin call)");
+        assert_eq!(
+            problems("expect 1 == 1;"),
+            vec!["`expect` can only be used inside a test."]
+        );
+        assert_eq!(
+            problems("shared x starts at 1;"),
+            vec![
+                "Only values named with `is` or `are` can be shared, because shared values never change."
+            ]
+        );
+    }
+
+    #[test]
+    fn random_and_stats_phrases() {
+        assert_eq!(expr("random with seed 42"), "(random 42)");
+        assert_eq!(expr("next normal from rng * 2"), "(* (next normal rng) 2)");
+        assert_eq!(expr("standard deviation of xs"), "(standard deviation xs)");
+        assert_eq!(expr("median of xs"), "(median xs)");
+        assert_eq!(expr("quartiles of xs"), "(quartiles xs)");
+    }
+
+    #[test]
+    fn spans_can_start_later_in_a_combined_text() {
+        let parsed = parse_at("x is 1 +;", 100);
+        assert_eq!(parsed.diagnostics[0].span.start, 108);
+        let parsed = parse_at("x is 1;", 100);
+        assert_eq!(parsed.program.statements[0].span, Span::new(100, 107));
     }
 }

@@ -24,6 +24,8 @@ pub struct Block {
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
+    /// Marked `shared`: other files may use it.
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +86,12 @@ pub enum StmtKind {
     Answer(Expr),
     /// `fail "reason";`
     Fail(Expr),
+    /// `use …;`
+    Use(Use),
+    /// `test "name" { … }`
+    Test { name: String, body: Block },
+    /// `expect condition;`
+    Expect(Expr),
     /// `show a, b;`
     Show(Vec<Expr>),
 }
@@ -99,6 +107,25 @@ pub struct WhenArm {
 pub struct Pattern {
     pub low: Expr,
     pub high: Option<Expr>,
+}
+
+/// What a `use` brings in, and from where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    /// The names listed before `from`, each with its optional `as` name. Empty means
+    /// everything the file or module shares.
+    pub names: Vec<(Name, Option<Name>)>,
+    pub source: UseSource,
+    /// `use "file.doll" as x;`
+    pub alias: Option<Name>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UseSource {
+    /// `"loans.doll"`: a path relative to the file with the `use`.
+    File { path: String, span: Span },
+    /// `maths`: a standard library module.
+    Module(Name),
 }
 
 /// A field of a record: `balance as money with 2 decimals;`
@@ -132,6 +159,9 @@ pub enum TypeKind {
     Text,
     YesNo,
     List(Box<Type>),
+    Date,
+    /// A random number generator, from module `random`.
+    Random,
     /// A record or choice, by name.
     Named(String),
     /// `kind or missing`
@@ -230,6 +260,92 @@ pub enum ExprKind {
     },
     /// `value or stop`
     OrStop(Box<Expr>),
+    /// `2026-12-03`
+    Date {
+        year: i32,
+        month: u32,
+        day: u32,
+    },
+    /// `30 days after d`, `2 months before d`
+    DateShift {
+        amount: Box<Expr>,
+        unit: DateUnit,
+        later: bool,
+        date: Box<Expr>,
+    },
+    /// `days between a and b`
+    DaysBetween {
+        from: Box<Expr>,
+        to: Box<Expr>,
+    },
+    /// `is business day d`
+    BusinessDay(Box<Expr>),
+    /// `year of d`, `month of d`, `day of d`
+    DatePart {
+        part: DatePart,
+        date: Box<Expr>,
+    },
+    /// `random with seed 42`
+    NewRandom(Box<Expr>),
+    /// `next normal from rng`, `next uniform from rng`
+    NextRandom {
+        distribution: Distribution,
+        generator: Name,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateUnit {
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+impl DateUnit {
+    pub fn from_word(word: &str) -> Option<DateUnit> {
+        Some(match word {
+            "day" | "days" => DateUnit::Days,
+            "week" | "weeks" => DateUnit::Weeks,
+            "month" | "months" => DateUnit::Months,
+            "year" | "years" => DateUnit::Years,
+            _ => return None,
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            DateUnit::Days => "days",
+            DateUnit::Weeks => "weeks",
+            DateUnit::Months => "months",
+            DateUnit::Years => "years",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatePart {
+    Year,
+    Month,
+    Day,
+}
+
+impl DatePart {
+    pub fn word(self) -> &'static str {
+        match self {
+            DatePart::Year => "year",
+            DatePart::Month => "month",
+            DatePart::Day => "day",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Distribution {
+    /// Standard normal: mean 0, standard deviation 1.
+    Normal,
+    /// Uniform between 0 (included) and 1 (not included).
+    Uniform,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +408,15 @@ pub enum Aggregate {
     Largest,
     Smallest,
     Count,
+    Median,
+    /// Module `stats`.
+    StandardDeviation,
+    /// Module `stats`.
+    Variance,
+    /// Module `stats`.
+    Range,
+    /// Module `stats`: the three quartiles as a list.
+    Quartiles,
 }
 
 impl Aggregate {
@@ -302,6 +427,10 @@ impl Aggregate {
             "largest" => Aggregate::Largest,
             "smallest" => Aggregate::Smallest,
             "count" => Aggregate::Count,
+            "median" => Aggregate::Median,
+            "variance" => Aggregate::Variance,
+            "range" => Aggregate::Range,
+            "quartiles" => Aggregate::Quartiles,
             _ => return None,
         })
     }
@@ -313,7 +442,23 @@ impl Aggregate {
             Aggregate::Largest => "largest",
             Aggregate::Smallest => "smallest",
             Aggregate::Count => "count",
+            Aggregate::Median => "median",
+            Aggregate::StandardDeviation => "standard deviation",
+            Aggregate::Variance => "variance",
+            Aggregate::Range => "range",
+            Aggregate::Quartiles => "quartiles",
         }
+    }
+
+    /// Whether the phrase comes from module `stats`.
+    pub fn needs_stats(self) -> bool {
+        matches!(
+            self,
+            Aggregate::StandardDeviation
+                | Aggregate::Variance
+                | Aggregate::Range
+                | Aggregate::Quartiles
+        )
     }
 }
 
@@ -330,7 +475,9 @@ impl Type {
             TypeKind::Text => "text".into(),
             TypeKind::YesNo => "yes_no".into(),
             TypeKind::List(inner) => format!("list of {}", inner.to_text()),
-            TypeKind::Named(n) => n.clone(),
+            TypeKind::Date => "date".into(),
+            TypeKind::Random => "random".into(),
+            TypeKind::Named(n) => crate::display_name(n),
             TypeKind::Maybe(inner) => format!("{} or missing", inner.to_text()),
         }
     }
@@ -417,6 +564,36 @@ impl Expr {
                 format!("(or-else {} {})", value.to_sexpr(), fallback.to_sexpr())
             }
             ExprKind::OrStop(value) => format!("(or-stop {})", value.to_sexpr()),
+            ExprKind::Date { year, month, day } => format!("{year:04}-{month:02}-{day:02}"),
+            ExprKind::DateShift {
+                amount,
+                unit,
+                later,
+                date,
+            } => format!(
+                "({} {} {} {})",
+                if *later { "after" } else { "before" },
+                amount.to_sexpr(),
+                unit.word(),
+                date.to_sexpr()
+            ),
+            ExprKind::DaysBetween { from, to } => {
+                format!("(days-between {} {})", from.to_sexpr(), to.to_sexpr())
+            }
+            ExprKind::BusinessDay(d) => format!("(business-day {})", d.to_sexpr()),
+            ExprKind::DatePart { part, date } => format!("({} {})", part.word(), date.to_sexpr()),
+            ExprKind::NewRandom(seed) => format!("(random {})", seed.to_sexpr()),
+            ExprKind::NextRandom {
+                distribution,
+                generator,
+            } => format!(
+                "(next {} {})",
+                match distribution {
+                    Distribution::Normal => "normal",
+                    Distribution::Uniform => "uniform",
+                },
+                generator.text
+            ),
         }
     }
 }

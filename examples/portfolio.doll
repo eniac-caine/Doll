@@ -1,0 +1,22 @@
+// portfolio.doll: statistics and risk from the stats and finance modules.
+
+use stats;
+use returns, volatility, drawdown, sharpe, value_at_risk from finance;
+
+prices are 100 USD, 104 USD, 101 USD, 108 USD, 112 USD, 107 USD, 115 USD, 118 USD;
+daily are returns(prices);
+
+show "Returns:", daily;
+show "Average return:", round average of daily to 2 decimals;
+show "Volatility:", round volatility(daily) to 2 decimals;
+show "Largest drawdown:", round drawdown(prices) to 2 decimals;
+show "Sharpe ratio:", round sharpe(daily, 0.01%) to 3 decimals;
+show "Value at risk (95%):", round value_at_risk(daily, 95%) to 2 decimals;
+
+show "Median price:", median of prices;
+show "Quartiles:", quartiles of prices;
+show "Price range:", range of prices;
+
+days are 1, 2, 3, 4, 5, 6, 7, 8;
+trend is regression(days, prices);
+show "Trend per day:", round trend.slope to 4 decimals, "R²:", round trend.r_squared to 4 decimals;

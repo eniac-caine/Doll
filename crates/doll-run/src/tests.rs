@@ -178,7 +178,15 @@ fn formulas() {
 fn runtime_problems() {
     stops("x is 0; show 5 / x;", "You can't divide by zero.");
     stops("show 10 ^ 7000;", "too large to hold exactly");
-    stops("show 2 ^ 0.5;", "An exact power must be a whole number");
+    shows(
+        "show 2 ^ 0.5;",
+        "1.414213562373095048801688724209698
+",
+    );
+    stops(
+        "x is -8; show x ^ 0.5;",
+        "A negative number can't be raised to a power with a fraction",
+    );
 }
 
 // ----- 0.2 -----

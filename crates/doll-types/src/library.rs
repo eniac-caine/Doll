@@ -1,0 +1,432 @@
+//! The kinds that built-in and standard library functions take and give.
+
+use super::{Checker, Lit, Val};
+use crate::{Currency, Ty};
+use doll_syntax::ast::Expr;
+use doll_syntax::library::tagged;
+use doll_syntax::{Diagnostic, Span};
+
+/// What an input must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arg {
+    /// A decimal, whole or approximate number.
+    Real,
+    /// An approximate number, or a number written directly.
+    ApproxReal,
+    /// An exact number: decimal or whole.
+    Exact,
+    /// A whole number (a decimal must have no fraction when the program runs).
+    Whole,
+    /// A number, money or a percentage.
+    Amount,
+    Percent,
+    Money,
+    Date,
+    /// `call` or `put`, from module `finance`.
+    OptionKind,
+    /// A list of numbers.
+    Numbers,
+    /// A list of numbers or money.
+    Values,
+    /// A list of numbers, money or percentages.
+    Amounts,
+    Percents,
+    Moneys,
+    Dates,
+}
+
+/// What a function gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Res {
+    /// Decimal, or approximate if an input is.
+    Real,
+    Approx,
+    Decimal,
+    Whole,
+    Percent,
+    /// In the currency of the money inputs.
+    Money,
+    /// The same kind as the first input.
+    First,
+    /// The item kind of the first input, a list.
+    Item,
+    Percents,
+    Installments,
+    Regression,
+}
+
+struct Sig {
+    args: &'static [Arg],
+    res: Res,
+    /// Must be handled with `or else` or `or stop`.
+    fallible: bool,
+}
+
+const fn sig(args: &'static [Arg], res: Res) -> Sig {
+    Sig {
+        args,
+        res,
+        fallible: false,
+    }
+}
+
+const fn may_fail(args: &'static [Arg], res: Res) -> Sig {
+    Sig {
+        args,
+        res,
+        fallible: true,
+    }
+}
+
+use Arg as A;
+
+fn signature(module: &str, name: &str) -> Option<Sig> {
+    const OPTION: &[Arg] = &[
+        A::OptionKind,
+        A::Money,
+        A::Money,
+        A::Percent,
+        A::Percent,
+        A::Exact,
+    ];
+    const BOND: &[Arg] = &[A::Money, A::Percent, A::Percent, A::Whole, A::Whole];
+    Some(match (module, name) {
+        // always available
+        ("", "sqrt" | "exp" | "log") => sig(&[A::Real], Res::Real),
+        ("", "power") => sig(&[A::Real, A::Real], Res::Real),
+        ("", "abs") => sig(&[A::Amount], Res::First),
+        ("", "quotient" | "remainder") => sig(&[A::Whole, A::Whole], Res::Whole),
+        // maths
+        (
+            "maths",
+            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh"
+            | "acosh" | "atanh" | "degrees" | "radians" | "cbrt" | "ln" | "log10" | "log2" | "erf"
+            | "erfc" | "normal_cdf" | "normal_pdf" | "inverse_normal_cdf",
+        ) => sig(&[A::Real], Res::Real),
+        ("maths", "atan2") => sig(&[A::Real, A::Real], Res::Real),
+        ("maths", "root") => sig(&[A::Real, A::Whole], Res::Real),
+        ("maths", "factorial") => sig(&[A::Whole], Res::Decimal),
+        ("maths", "choose" | "gcd" | "lcm") => sig(&[A::Whole, A::Whole], Res::Whole),
+        ("maths", "floor" | "ceiling" | "truncate") => sig(&[A::Real], Res::First),
+        ("maths", "sign") => sig(&[A::Real], Res::Whole),
+        ("maths", "gamma") => sig(&[A::ApproxReal], Res::Approx),
+        ("maths", "beta") => sig(&[A::ApproxReal, A::ApproxReal], Res::Approx),
+        // stats
+        ("stats", "percentile") => sig(&[A::Amounts, A::Percent], Res::Item),
+        ("stats", "zscore") => sig(&[A::Real, A::Numbers], Res::Real),
+        ("stats", "correlation" | "covariance") => sig(&[A::Values, A::Values], Res::Real),
+        ("stats", "regression") => sig(&[A::Values, A::Values], Res::Regression),
+        ("stats", "t_cdf" | "chi_square_cdf") => sig(&[A::ApproxReal, A::Real], Res::Approx),
+        // finance
+        ("finance", "pmt" | "pv" | "fv") => sig(&[A::Percent, A::Whole, A::Money], Res::Money),
+        ("finance", "compound") => sig(&[A::Money, A::Percent, A::Exact], Res::Money),
+        ("finance", "npv") => sig(&[A::Percent, A::Moneys], Res::Money),
+        ("finance", "irr") => may_fail(&[A::Moneys], Res::Percent),
+        ("finance", "xnpv") => sig(&[A::Percent, A::Moneys, A::Dates], Res::Money),
+        ("finance", "xirr") => may_fail(&[A::Moneys, A::Dates], Res::Percent),
+        ("finance", "amortisation") => sig(&[A::Money, A::Percent, A::Whole], Res::Installments),
+        ("finance", "bond_price") => sig(BOND, Res::Money),
+        ("finance", "duration" | "convexity") => sig(BOND, Res::Decimal),
+        ("finance", "bond_yield") => may_fail(
+            &[A::Money, A::Money, A::Percent, A::Whole, A::Whole],
+            Res::Percent,
+        ),
+        ("finance", "accrued_interest") => {
+            sig(&[A::Money, A::Percent, A::Date, A::Date], Res::Money)
+        }
+        ("finance", "black_scholes" | "vega" | "theta" | "rho") => sig(OPTION, Res::Money),
+        ("finance", "delta" | "gamma") => sig(OPTION, Res::Decimal),
+        ("finance", "implied_volatility") => may_fail(
+            &[
+                A::OptionKind,
+                A::Money,
+                A::Money,
+                A::Money,
+                A::Percent,
+                A::Exact,
+            ],
+            Res::Percent,
+        ),
+        ("finance", "returns") => sig(&[A::Values], Res::Percents),
+        ("finance", "drawdown") => sig(&[A::Values], Res::Percent),
+        ("finance", "volatility") => sig(&[A::Percents], Res::Percent),
+        ("finance", "sharpe") => sig(&[A::Percents, A::Percent], Res::Decimal),
+        ("finance", "value_at_risk") => sig(&[A::Percents, A::Percent], Res::Percent),
+        _ => return None,
+    })
+}
+
+fn describe_arg(arg: Arg) -> &'static str {
+    match arg {
+        Arg::Real => "a number",
+        Arg::ApproxReal => "an approximate number",
+        Arg::Exact => "an exact number",
+        Arg::Whole => "a whole number",
+        Arg::Amount => "a number, an amount of money or a percentage",
+        Arg::Percent => "a percentage",
+        Arg::Money => "an amount of money",
+        Arg::Date => "a date",
+        Arg::OptionKind => "`call` or `put`",
+        Arg::Numbers => "a list of numbers",
+        Arg::Values => "a list of numbers or amounts of money",
+        Arg::Amounts => "a list of numbers, amounts of money or percentages",
+        Arg::Percents => "a list of percentages",
+        Arg::Moneys => "a list of amounts of money",
+        Arg::Dates => "a list of dates",
+    }
+}
+
+fn is_real(t: &Ty) -> bool {
+    matches!(t, Ty::Decimal | Ty::Whole | Ty::Approximate | Ty::Unknown)
+}
+
+fn fits(arg: Arg, v: &Val) -> bool {
+    let item = |t: &Ty, f: &dyn Fn(&Ty) -> bool| match t {
+        Ty::List(inner) => f(inner),
+        Ty::Unknown => true,
+        _ => false,
+    };
+    let t = &v.ty;
+    match arg {
+        Arg::Real => is_real(t),
+        Arg::ApproxReal => matches!(t, Ty::Approximate | Ty::Unknown) || v.lit != Lit::No,
+        Arg::Exact | Arg::Whole => matches!(t, Ty::Decimal | Ty::Whole | Ty::Unknown),
+        Arg::Amount => is_real(t) || matches!(t, Ty::Money(_) | Ty::Percent),
+        Arg::Percent => matches!(t, Ty::Percent | Ty::Unknown),
+        Arg::Money => matches!(t, Ty::Money(_) | Ty::Unknown),
+        Arg::Date => matches!(t, Ty::Date | Ty::Unknown),
+        Arg::OptionKind => match t {
+            Ty::Choice(name) => *name == tagged("OptionKind", "finance"),
+            Ty::Unknown => true,
+            _ => false,
+        },
+        Arg::Numbers => item(t, &is_real),
+        Arg::Values => item(t, &|i| is_real(i) || matches!(i, Ty::Money(_))),
+        Arg::Amounts => item(t, &|i| {
+            is_real(i) || matches!(i, Ty::Money(_) | Ty::Percent)
+        }),
+        Arg::Percents => item(t, &|i| matches!(i, Ty::Percent | Ty::Unknown)),
+        Arg::Moneys => item(t, &|i| matches!(i, Ty::Money(_) | Ty::Unknown)),
+        Arg::Dates => item(t, &|i| matches!(i, Ty::Date | Ty::Unknown)),
+    }
+}
+
+/// Whether a value is approximate, or a list of approximate numbers.
+fn approximate(t: &Ty) -> bool {
+    match t {
+        Ty::Approximate => true,
+        Ty::List(inner) => approximate(inner),
+        _ => false,
+    }
+}
+
+impl<'p> Checker<'p> {
+    /// Checks a call to a function of Doll's own: always-available ones (`module` is
+    /// empty) or those of a standard library module.
+    pub(super) fn library_call(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &'p [Expr],
+        span: Span,
+    ) -> Val {
+        let shown = name;
+        let vals: Vec<Val> = args
+            .iter()
+            .map(|a| {
+                let v = self.expr(a);
+                self.present(v, a.span)
+            })
+            .collect();
+
+        if module.is_empty() && (name == "min" || name == "max") {
+            return self.min_max(name, args, vals, span);
+        }
+
+        let Some(sig) = signature(module, name) else {
+            return Val::unknown();
+        };
+        if args.len() != sig.args.len() {
+            let n = sig.args.len();
+            self.problem(
+                format!(
+                    "`{shown}` takes {n} input{}, but this gives {}.",
+                    if n == 1 { "" } else { "s" },
+                    args.len()
+                ),
+                span,
+            );
+            return Val::unknown();
+        }
+
+        let mut ok = true;
+        let mut currency: Option<Currency> = None;
+        let mut any_approx = false;
+        let mut any_exact_named = None;
+        for ((arg, expr), v) in sig.args.iter().zip(args).zip(&vals) {
+            if !fits(*arg, v) {
+                let mut d = Diagnostic::new(
+                    format!(
+                        "`{shown}` needs {} here, but this is {}.",
+                        describe_arg(*arg),
+                        v.ty.describe()
+                    ),
+                    expr.span,
+                );
+                if *arg == Arg::Percent && v.lit != Lit::No {
+                    d = d.with_help(format!("did you mean `{}%`?", self.text(expr.span)));
+                } else if *arg == Arg::ApproxReal {
+                    d = d.with_help(format!(
+                        "in Doll 0.3 `{shown}` works on approximate numbers: write `{} as approximate`",
+                        self.text(expr.span)
+                    ));
+                } else if *arg == Arg::Money && is_real(&v.ty) && v.lit != Lit::No {
+                    d = d.with_help(format!("write `{} USD`", self.text(expr.span)));
+                }
+                self.error(d);
+                ok = false;
+                continue;
+            }
+            if let Some(c) = v.ty.currency() {
+                match &currency {
+                    None => currency = Some(c.clone()),
+                    Some(first) if first != c => {
+                        self.problem_help(
+                            format!(
+                                "All money given to `{shown}` must be in the same currency, but this is in {} and an earlier input is in {}.",
+                                c.name(),
+                                first.name()
+                            ),
+                            expr.span,
+                            "convert it first, with `convert … to … at …`",
+                        );
+                        ok = false;
+                    }
+                    Some(_) => {}
+                }
+            }
+            if matches!(arg, Arg::Real | Arg::Numbers | Arg::Values) {
+                if approximate(&v.ty) {
+                    any_approx = true;
+                } else if v.lit == Lit::No && v.ty != Ty::Unknown {
+                    any_exact_named = Some(expr.span);
+                }
+            }
+        }
+        if !ok {
+            return Val::unknown();
+        }
+        if any_approx && let Some(exact) = any_exact_named {
+            self.mix_error(exact, span);
+            return Val::unknown();
+        }
+
+        let real = if any_approx {
+            Ty::Approximate
+        } else {
+            Ty::Decimal
+        };
+        let money = || Ty::Money(currency.clone().unwrap_or(Currency::Input));
+        let ty = match sig.res {
+            Res::Real => real,
+            Res::Approx => Ty::Approximate,
+            Res::Decimal => Ty::Decimal,
+            Res::Whole => Ty::Whole,
+            Res::Percent => Ty::Percent,
+            Res::Money => money(),
+            Res::First => match &vals[0].ty {
+                // A written number is a decimal unless approximate is needed.
+                Ty::Whole => Ty::Whole,
+                t => t.clone(),
+            },
+            Res::Item => match &vals[0].ty {
+                Ty::List(inner) if **inner == Ty::Whole => Ty::Decimal,
+                Ty::List(inner) => (**inner).clone(),
+                _ => Ty::Unknown,
+            },
+            Res::Percents => Ty::List(Box::new(Ty::Percent)),
+            Res::Installments => Ty::List(Box::new(Ty::Record {
+                name: tagged("Installment", "finance"),
+                currency: Some(currency.clone().unwrap_or(Currency::Input)),
+            })),
+            Res::Regression => Ty::Record {
+                name: tagged("Regression", "stats"),
+                currency: None,
+            },
+        };
+        let places = match &ty {
+            Ty::Whole => Some(0),
+            _ => None,
+        };
+        let ty = if sig.fallible {
+            Ty::Fallible(Box::new(ty))
+        } else {
+            ty
+        };
+        Val::exact(ty, places)
+    }
+
+    fn min_max(&mut self, name: &str, args: &'p [Expr], vals: Vec<Val>, span: Span) -> Val {
+        if vals.len() < 2 {
+            self.problem_help(
+                format!(
+                    "`{name}` needs at least 2 inputs, but this gives {}.",
+                    vals.len()
+                ),
+                span,
+                format!(
+                    "to find the {name} of a list, write `{} of …`",
+                    if name == "max" { "largest" } else { "smallest" }
+                ),
+            );
+            return Val::unknown();
+        }
+        let mut acc = vals[0].clone();
+        let mut acc_span = args[0].span;
+        for (v, a) in vals.into_iter().zip(args).skip(1) {
+            // Inputs combine the way comparisons do; the result is the common kind.
+            let ok = matches!((&acc.ty, &v.ty), (Ty::Unknown, _) | (_, Ty::Unknown))
+                || is_real(&acc.ty) && is_real(&v.ty)
+                || acc.ty == v.ty
+                || matches!((&acc.ty, &v.ty), (Ty::Money(_), Ty::Money(_)));
+            self.compare(
+                doll_syntax::ast::BinaryOp::Less,
+                (acc.clone(), acc_span),
+                (v.clone(), a.span),
+                Span::new(acc_span.start, a.span.end),
+            );
+            if !ok {
+                return Val::unknown();
+            }
+            acc = match (&acc.ty, &v.ty) {
+                (Ty::Unknown, _) => v,
+                (_, Ty::Unknown) => acc,
+                (a_ty, b_ty) if is_real(a_ty) && is_real(b_ty) => {
+                    let ty = self.numbers((&acc, acc_span), (&v, a.span), span);
+                    Val {
+                        ty,
+                        lit: if acc.lit != Lit::No && v.lit != Lit::No {
+                            acc.lit
+                        } else {
+                            Lit::No
+                        },
+                        places: super::max_places(acc.places, v.places),
+                    }
+                }
+                _ => Val {
+                    places: super::max_places(acc.places, v.places),
+                    ..acc
+                },
+            };
+            acc_span = Span::new(acc_span.start, a.span.end);
+        }
+        acc
+    }
+}
+
+/// Whether `name` (as written in the program, possibly tagged) is a function of Doll's
+/// own, which may stop the program for some inputs and so accepts `or else`.
+pub(super) fn is_library_function(name: &str) -> bool {
+    doll_syntax::library::CORE_FUNCTIONS.contains(&name)
+        || doll_syntax::library::split_tagged(name).is_some()
+}
