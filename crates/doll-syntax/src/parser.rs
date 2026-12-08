@@ -171,14 +171,6 @@ impl<'a> Parser<'a> {
         self.error(span, message, help)
     }
 
-    fn not_yet(&mut self, span: Span, what: &str, version: &str) -> Stopped {
-        self.error(
-            span,
-            format!("{what} isn't available yet: it arrives in Doll {version}."),
-            None,
-        )
-    }
-
     fn enter(&mut self) -> PResult<()> {
         self.nesting += 1;
         if self.nesting > MAX_NESTING {
@@ -351,7 +343,7 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Check) => self.check_stmt()?,
             T::Keyword(K::Repeat) => self.repeat_stmt()?,
             T::Keyword(K::For) => self.for_stmt()?,
-            T::Keyword(K::Formula) => self.formula_stmt(top_level)?,
+            T::Keyword(K::Formula) => self.formula_stmt(top_level, false)?,
             T::Keyword(K::Answer) => self.answer_stmt()?,
             T::Keyword(K::Fail) => self.fail_stmt()?,
             T::Keyword(K::Use) => self.use_stmt(top_level)?,
@@ -368,7 +360,7 @@ impl<'a> Parser<'a> {
                 }
                 let shareable = matches!(
                     self.kind(),
-                    T::Keyword(K::Formula | K::Record | K::Choice) | T::Name
+                    T::Keyword(K::Formula | K::Record | K::Choice | K::Realtime) | T::Name
                 );
                 if !shareable {
                     let found = self.describe_current();
@@ -402,8 +394,15 @@ impl<'a> Parser<'a> {
             T::Name => self.name_stmt()?,
 
             T::Keyword(K::Realtime) => {
-                let span = self.peek().span;
-                return Err(self.not_yet(span, "`realtime`", "0.6"));
+                self.advance();
+                if !self.at_kw(K::Formula) {
+                    let found = self.describe_current();
+                    return Err(self.error_here(
+                        format!("`realtime` goes before `formula`, but found {found}."),
+                        Some("write `realtime formula spread(bid as whole, ask as whole) { … }`."),
+                    ));
+                }
+                self.formula_stmt(top_level, true)?
             }
             T::Keyword(K::Otherwise) => {
                 return Err(self.error_here(
@@ -703,8 +702,23 @@ impl<'a> Parser<'a> {
         } else if self.at_word("in") {
             self.advance();
             let list = self.expr()?;
+            // `at the same time`: the items may be worked on in parallel.
+            let parallel = self.at_word("at")
+                && self.nth_is_word(1, "the")
+                && self.nth_is_word(2, "same")
+                && self.nth_is_word(3, "time");
+            if parallel {
+                for _ in 0..4 {
+                    self.advance();
+                }
+            }
             let body = self.block("for each … in …")?;
-            Ok(StmtKind::ForIn { var, list, body })
+            Ok(StmtKind::ForIn {
+                var,
+                list,
+                body,
+                parallel,
+            })
         } else {
             let found = self.describe_current();
             Err(self.error_here(
@@ -714,7 +728,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn formula_stmt(&mut self, top_level: bool) -> PResult<StmtKind> {
+    fn formula_stmt(&mut self, top_level: bool, realtime: bool) -> PResult<StmtKind> {
         let keyword = self.advance().span;
         if !top_level {
             self.report(
@@ -760,6 +774,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             body: body?,
+            realtime,
         })
     }
 
@@ -2516,7 +2531,9 @@ mod tests {
                     payment is monthly_payment(200_000 USD, 6%, 360);",
         );
         match &p.statements[0].kind {
-            StmtKind::Formula { name, params, body } => {
+            StmtKind::Formula {
+                name, params, body, ..
+            } => {
                 assert_eq!(name.text, "monthly_payment");
                 assert_eq!(params.len(), 3);
                 assert_eq!(params[2].ty.as_ref().unwrap().kind, TypeKind::Whole);
@@ -2960,6 +2977,40 @@ mod tests {
         assert_eq!(
             problems(r#"x is read from "a.csv" Sale;"#)[0],
             "Doll expected `as` here, but found `Sale`."
+        );
+    }
+
+    #[test]
+    fn speed_statements() {
+        let p = ok(
+            "realtime formula spread(bid as whole, ask as whole) { answer ask - bid; }
+                    shared realtime formula mid(a, b) { answer a; }
+                    for each loan in loans at the same time { show loan; }
+                    for each loan in loans { show loan; }",
+        );
+        assert!(matches!(
+            p.statements[0].kind,
+            StmtKind::Formula { realtime: true, .. }
+        ));
+        assert!(matches!(
+            p.statements[1].kind,
+            StmtKind::Formula { realtime: true, .. }
+        ));
+        assert!(p.statements[1].shared);
+        assert!(matches!(
+            p.statements[2].kind,
+            StmtKind::ForIn { parallel: true, .. }
+        ));
+        assert!(matches!(
+            p.statements[3].kind,
+            StmtKind::ForIn {
+                parallel: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            problems("realtime x is 1;"),
+            vec!["`realtime` goes before `formula`, but found `x`."]
         );
     }
 }

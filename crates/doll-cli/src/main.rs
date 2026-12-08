@@ -12,7 +12,7 @@ const USAGE: &str = "\
 Usage: doll <command> [file.doll]
 
 Commands:
-  run      Run a program
+  run      Run a program (add `--interpret` to run every formula without native code)
   check    Look for problems without running
   test     Run the tests in a program and the files it uses
   build    Make a standalone program that runs without Doll installed
@@ -47,7 +47,14 @@ fn main() -> ExitCode {
                 main,
                 packages: program.packages,
             };
-            return run_files(&target, &memory, &doll_run::Options { data_dir });
+            return run_files(
+                &target,
+                &memory,
+                &doll_run::Options {
+                    data_dir,
+                    ..Default::default()
+                },
+            );
         }
         Ok(None) => {}
         Err(e) => {
@@ -72,9 +79,25 @@ fn main() -> ExitCode {
             None => usage_error("`doll tokens` needs a file, such as `doll tokens shop.doll`."),
         },
         Some("check") => with_target(file, "check", check),
-        Some("run") => with_target(file, "run", |t| {
-            run_files(t, &DiskFiles, &doll_run::Options::default())
-        }),
+        Some("run") => {
+            let interpret_only = args[1..].iter().any(|a| a == "--interpret");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--interpret").collect();
+            match rest.as_slice() {
+                [other, ..] if other.starts_with('-') => {
+                    usage_error(&format!("`{other}` isn't an option of `doll run`."))
+                }
+                [_, extra, ..] => usage_error(&format!(
+                    "`doll run` takes one file, but `{extra}` is a second."
+                )),
+                _ => with_target(rest.first().map(|f| f.as_str()), "run", |t| {
+                    let options = doll_run::Options {
+                        interpret_only,
+                        ..Default::default()
+                    };
+                    run_files(t, &DiskFiles, &options)
+                }),
+            }
+        }
         Some("test") => with_target(file, "test", test),
         Some("build") => {
             let (file, output) = match &args[1..] {
@@ -477,6 +500,17 @@ fn build(target: &Target, output: Option<&String>) -> ExitCode {
                 "Built {}. It runs on its own: Doll doesn't need to be installed.",
                 out_path.display()
             );
+            // The machine code is made again each time the program starts, so it suits
+            // the computer it runs on.
+            let native = doll_run::compile_native(&loaded.program);
+            let n = native.compiled_names().len();
+            if n > 0 {
+                println!(
+                    "{n} formula{} run{} as native machine code.",
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "s" } else { "" }
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

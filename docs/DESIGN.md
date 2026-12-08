@@ -453,6 +453,23 @@ for each payment in payments {
 
 Every repeat has a clear end, so **a Doll program can never get stuck running forever.**
 
+A list can be worked through on all the computer's cores at once:
+
+```doll
+total starts at 0 USD;
+for each loan in loans at the same time {
+    p is monthly_payment(loan);
+    show loan.id, p;
+    add p to total;
+}
+```
+
+**It always gives exactly the result of working through the list in order.** The output
+comes in list order, and names outside the loop change only through `add` and `subtract`,
+which are done in list order afterwards. So the loop can't change outside values any other
+way, or read a total while the items are still adding to it; the compiler explains why
+when a loop tries.
+
 ---
 
 ## 10. Formulas
@@ -1021,13 +1038,13 @@ the same guarantees and **keeps the hard parts inside the compiler.**
 | Bounds checks | Reading outside a list | Program stops with a message | Nothing |
 | No undefined behaviour | Unpredictable results | Every program has one defined meaning | Nothing |
 | No `unsafe` escape hatch | Bypassing the rules | Doll has no unsafe mode at all | Nothing |
-| Fearless concurrency | Data races | Parallel work is safe by design (roadmap) | `at the same time` |
+| Fearless concurrency | Data races | Parallel work is safe by design: same result as working in order | `at the same time` |
 | Predictable performance | Latency spikes | `realtime` formulas | `realtime formula` |
 | Modules, `pub`, crates, Cargo | Giant files, name clashes, unrepeatable builds | Files are modules; `shared` marks what they export; packages with a lock file | `use`, `shared`, `doll add` |
 | Built-in tests | Untested code | `test` and `expect` | `test "…" { … }` |
 | Cargo tool | Messy builds | The `doll` command | `doll run`, `doll build`, `doll test` |
 | Helpful compiler errors | Confusing messages | Errors in plain English | Nothing |
-| Zero-cost abstractions | Slow safe code | Compiled to native code through LLVM | Nothing |
+| Zero-cost abstractions | Slow safe code | Number formulas compiled to native machine code | Nothing |
 
 ### Safety Doll adds beyond Rust
 
@@ -1290,12 +1307,15 @@ source (.doll)
                     decimal places, missing values, failures
   → safety checker  every case handled, no formula calls itself, every loop ends,
                     realtime rules
-  → Doll IR         a simple internal form of the program
-  → LLVM IR         handed to LLVM
-  → native program
+  → interpreter     runs the checked program
+  → native code     formulas on whole, approximate and yes/no numbers are compiled to
+                    machine code with Cranelift when the program starts
 ```
 
-`doll run` uses the same pipeline and runs the result straight away.
+`doll run` and programs made by `doll build` use the same pipeline. Native code gives
+exactly the interpreter's results; when it meets a problem, the interpreter works that
+call out itself, so messages never differ. Compiling every kind ahead of time through
+LLVM is planned for a later version.
 
 `derivative of` is a compiler transformation: the kind checker builds the derivative of
 the calculation (forward-mode automatic differentiation) through every formula it calls.
@@ -1310,7 +1330,7 @@ clashes, and checks `shared`. Each module is checked once and cached, so large p
 |---|---|
 | `decimal`, percent | IEEE 754 decimal128 (BID encoding), through Doll's own runtime library |
 | money | a `decimal`; its currency is tracked by the compiler and costs nothing at runtime |
-| `whole` | 64-bit integer, with LLVM's overflow-checked operations |
+| `whole` | 64-bit integer, with overflow-checked operations |
 | `approximate` | IEEE 754 binary64, strict mode (no reordering of operations), Doll's own correctly rounded maths functions |
 | yes / no | 1 bit |
 | date | 32-bit day count |
@@ -1340,7 +1360,7 @@ plain-English message, the line number, and exit status 1.
 
 ### Tools
 
-The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on GitHub.
+The compiler is written in Rust and makes native code with Cranelift. MIT licence, hosted on GitHub.
 
 ---
 
@@ -1369,9 +1389,9 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 | **0.3** ✓ | Modules (`use`, `shared`, `as`), dates, `test` and `doll test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
 | **0.4** ✓ | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
 | **0.5** ✓ | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`, `doll update`; reading CSV, Excel and SQLite data: `sales are read from "sales.xlsx" as Sale in USD or stop;` ([packages.md](packages.md)) |
-| 0.6 | `doll build` compiles to native code through LLVM; parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
+| **0.6** ✓ | Native machine code (Cranelift) for formulas on `whole`, `approximate` and `yes_no` numbers, in `doll run` and built programs alike; parallel work (`for each loan in loans at the same time`), safe by design and giving the same result as working in order; `realtime` formulas |
 | 0.7 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
-| Later | Public package registry, optimisation with several variables, complex numbers and a public FFT |
+| Later | Public package registry; native code for every kind (decimals, money, lists) and ahead-of-time compilation through LLVM; optimisation with several variables, complex numbers and a public FFT |
 | 1.0 | Frozen language, full test suite, published speed comparisons with C++, Rust, Java and COBOL |
 
 ---

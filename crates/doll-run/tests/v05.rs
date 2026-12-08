@@ -25,6 +25,7 @@ fn output(src: &str, dir: &Path) -> Result<String, String> {
     let mut out = Vec::new();
     let options = doll_run::Options {
         data_dir: dir.to_path_buf(),
+        ..Default::default()
     };
     match doll_run::run_with(&loaded.program, &mut out, &options) {
         Ok(()) => Ok(String::from_utf8(out).expect("utf-8")),

@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 doll-syntax = { path = "../doll-syntax" }
 doll-data = { path = "../doll-data" }
+doll-native = { path = "../doll-native" }
 libm = "0.2"
 num-bigint = "0.4"
 num-integer = "0.1"

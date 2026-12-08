@@ -2,7 +2,7 @@
 
 use crate::decimal::Dec;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -10,26 +10,26 @@ pub enum Value {
     Whole(i64),
     Approx(f64),
     /// An amount and its currency code.
-    Money(Dec, Rc<str>),
+    Money(Dec, Arc<str>),
     /// Stored as a fraction: `8%` is `0.08`.
     Percent(Dec),
-    Text(Rc<str>),
+    Text(Arc<str>),
     YesNo(bool),
-    List(Rc<Vec<Value>>),
-    Record(Rc<Record>),
+    List(Arc<Vec<Value>>),
+    Record(Arc<Record>),
     /// An option of a choice, by name.
-    Choice(Rc<str>),
+    Choice(Arc<str>),
     /// Days since 1970-01-01.
     Date(i64),
     Random(crate::rng::Rng),
-    Matrix(Rc<Matrix>),
+    Matrix(Arc<Matrix>),
     /// A number with its first derivative and half its second derivative, while
     /// `derivative of` works out a calculation.
-    Jet(Rc<Jet>),
+    Jet(Arc<Jet>),
     Missing,
     /// The reason a formula gave with `fail`. It never outlives the `or else` or
     /// `or stop` that handles it.
-    Failed(Rc<str>),
+    Failed(Arc<str>),
 }
 
 #[derive(Debug, Clone)]
@@ -57,9 +57,9 @@ pub struct Jet {
 
 #[derive(Debug)]
 pub struct Record {
-    pub name: Rc<str>,
+    pub name: Arc<str>,
     /// In the order the record declares them.
-    pub fields: Vec<(Rc<str>, Value)>,
+    pub fields: Vec<(Arc<str>, Value)>,
 }
 
 impl Record {

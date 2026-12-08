@@ -14,6 +14,7 @@ pub mod decimal;
 pub mod hp;
 mod matrix;
 pub mod num;
+mod parallel;
 pub mod rng;
 mod signal;
 mod stdlib;
@@ -31,7 +32,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -41,6 +42,23 @@ pub struct Options {
     /// The folder that `read from` paths start from, together with the folder of the
     /// file that reads. Empty means the current folder.
     pub data_dir: PathBuf,
+    /// Run every formula in the interpreter, without native code. The results are the
+    /// same; this is for comparing and measuring.
+    pub interpret_only: bool,
+}
+
+/// Compiles the formulas of `program` that can run as native machine code.
+pub fn compile_native(program: &Program) -> doll_native::Native {
+    // Native code only makes things faster. If compiling ever went wrong, the program
+    // still runs, entirely in the interpreter.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        doll_native::Native::compile(program, &|n| Dec::parse(n).map(Dec::to_f64))
+    }))
+    .unwrap_or_default()
+}
+
+fn native_for(program: &Program, options: &Options) -> Option<Arc<doll_native::Native>> {
+    (!options.interpret_only).then(|| Arc::new(compile_native(program)))
 }
 
 /// Runs a program that parsed and passed the type checker, writing what it shows to
@@ -108,10 +126,17 @@ impl<'p, 'o> Interp<'p, 'o> {
             scopes: vec![HashMap::new()],
             out,
             today: dates::today(),
+            formula_depth: 0,
+            capture: None,
+            effects: Vec::new(),
+            in_worker: false,
+            native: native_for(program, options),
         };
         for stmt in &program.statements {
             match &stmt.kind {
-                StmtKind::Formula { name, params, body } => {
+                StmtKind::Formula {
+                    name, params, body, ..
+                } => {
                     interp
                         .formulas
                         .entry(name.text.as_str())
@@ -142,10 +167,11 @@ impl<'p, 'o> Interp<'p, 'o> {
 enum Flow {
     Next,
     Answer(Value),
-    Fail(Rc<str>),
+    Fail(Arc<str>),
 }
 
 /// A named value, and the decimal places it was declared with.
+#[derive(Clone)]
 struct Slot {
     value: Value,
     decimals: Option<u32>,
@@ -163,6 +189,18 @@ struct Interp<'p, 'o> {
     out: &'o mut dyn Write,
     /// The date the program started, so `today` is the same throughout one run.
     today: i64,
+    /// How many formula calls are running, one inside another.
+    formula_depth: usize,
+    /// In an item of a parallel loop: `add` and `subtract` on names in scopes below
+    /// this index are recorded in `effects` instead of done, so they can be done in
+    /// list order afterwards.
+    capture: Option<usize>,
+    effects: Vec<parallel::Effect<'p>>,
+    /// Working on items of a parallel loop on another thread: loops inside run one
+    /// item at a time.
+    in_worker: bool,
+    /// Formulas compiled to machine code.
+    native: Option<Arc<doll_native::Native>>,
 }
 
 fn problem(message: impl Into<String>, span: Span) -> Diagnostic {
@@ -276,7 +314,7 @@ fn coerce(v: Value, to: &TypeKind) -> Value {
     match (v, to) {
         (Value::Missing, _) => Value::Missing,
         // A derivative's variable keeps its derivative; only the number kind changes.
-        (Value::Jet(j), TypeKind::Approximate) => Value::Jet(Rc::new(value::Jet {
+        (Value::Jet(j), TypeKind::Approximate) => Value::Jet(Arc::new(value::Jet {
             value: coerce(j.value.clone(), to),
             d1: num::Num::Approx(j.d1.f()),
             d2: num::Num::Approx(j.d2.f()),
@@ -327,7 +365,7 @@ fn fix(v: Value, places: u32, what: &str, span: Span) -> R<Value> {
             Some(f) => Value::Percent(f.div_100()),
             None => return Err(too_many(format!("{}%", d.times_100().to_plain(0)))),
         },
-        Value::Jet(j) => Value::Jet(Rc::new(value::Jet {
+        Value::Jet(j) => Value::Jet(Arc::new(value::Jet {
             value: fix(j.value.clone(), places, what, span)?,
             d1: j.d1,
             d2: j.d2,
@@ -353,7 +391,7 @@ impl<'p> Interp<'p, '_> {
             return Ok(slot.value.clone());
         }
         if let Some(option) = self.options.get(name) {
-            return Ok(Value::Choice(Rc::from(*option)));
+            return Ok(Value::Choice(Arc::from(*option)));
         }
         match name {
             "pi" => Ok(Value::Decimal(hp::pi_dec())),
@@ -454,7 +492,7 @@ impl<'p> Interp<'p, '_> {
                         .map(|v| coerce(v, &TypeKind::Decimal))
                         .collect();
                 }
-                self.define(name, Value::List(Rc::new(values)), None)?;
+                self.define(name, Value::List(Arc::new(values)), None)?;
             }
             StmtKind::Reassign { name, value } => {
                 let v = self.expr(value)?;
@@ -466,6 +504,24 @@ impl<'p> Interp<'p, '_> {
                 } else {
                     BinaryOp::Subtract
                 };
+                if let Some(base) = self.capture
+                    && self
+                        .scopes
+                        .iter()
+                        .rposition(|s| s.contains_key(target.text.as_str()))
+                        .is_some_and(|d| d < base)
+                {
+                    let v = self.expr(amount)?;
+                    self.effects.push(parallel::Effect {
+                        target,
+                        op,
+                        amount: v,
+                        literal: is_literal(amount),
+                        stmt_span: stmt.span,
+                        amount_span: amount.span,
+                    });
+                    return Ok(Flow::Next);
+                }
                 let current = self.get(&target.text, target.span)?;
                 let v = self.expr(amount)?;
                 let result = self.binary(op, current, v, false, is_literal(amount), stmt.span)?;
@@ -552,10 +608,18 @@ impl<'p> Interp<'p, '_> {
                     }
                 }
             }
-            StmtKind::ForIn { var, list, body } => {
+            StmtKind::ForIn {
+                var,
+                list,
+                body,
+                parallel,
+            } => {
                 let Value::List(items) = self.expr(list)? else {
                     return Err(internal(list.span));
                 };
+                if *parallel && self.formula_depth == 0 && !self.in_worker && items.len() > 1 {
+                    return self.for_each_parallel(&var.text, &items, body);
+                }
                 for item in items.iter() {
                     match self.block(body, Some((&var.text, item.clone())))? {
                         Flow::Next => {}
@@ -669,12 +733,12 @@ impl<'p> Interp<'p, '_> {
             ExprKind::Number(n) => Value::Decimal(Dec::parse(n).ok_or_else(|| internal(span))?),
             ExprKind::Money { amount, currency } => Value::Money(
                 Dec::parse(amount).ok_or_else(|| internal(span))?,
-                Rc::from(currency.as_str()),
+                Arc::from(currency.as_str()),
             ),
             ExprKind::Percent(p) => {
                 Value::Percent(Dec::parse(p).ok_or_else(|| internal(span))?.div_100())
             }
-            ExprKind::Text(t) => Value::Text(Rc::from(t.as_str())),
+            ExprKind::Text(t) => Value::Text(Arc::from(t.as_str())),
             ExprKind::YesNo(b) => Value::YesNo(*b),
             ExprKind::Name(n) => self.get(n, span)?,
             ExprKind::Unary { op, operand } => {
@@ -773,7 +837,7 @@ impl<'p> Interp<'p, '_> {
                     (Value::Money(a, _), Some(rate)) => exact_money(
                         Value::Money(
                             a.checked_mul(rate).map_err(|e| arith_error(e, span))?,
-                            Rc::from(currency.as_str()),
+                            Arc::from(currency.as_str()),
                         ),
                         span,
                     )?,
@@ -814,7 +878,7 @@ impl<'p> Interp<'p, '_> {
             ExprKind::ValueOf(inner) => match self.expr(inner)? {
                 Value::Money(d, _) => Value::Decimal(d),
                 Value::Jet(j) => match &j.value {
-                    Value::Money(d, _) => Value::Jet(Rc::new(value::Jet {
+                    Value::Money(d, _) => Value::Jet(Arc::new(value::Jet {
                         value: Value::Decimal(*d),
                         d1: j.d1,
                         d2: j.d2,
@@ -907,7 +971,7 @@ impl<'p> Interp<'p, '_> {
                     let (value, d1, _) = self.derivative(expr, &pairs, i, span)?;
                     out.push(Self::derivative_value(&value, x, d1));
                 }
-                Value::List(Rc::new(out))
+                Value::List(Arc::new(out))
             }
             ExprKind::Integral {
                 expr,
@@ -936,7 +1000,7 @@ impl<'p> Interp<'p, '_> {
                 };
                 match self.integral(expr, var, from, to, tolerance, span)? {
                     Ok(v) => v,
-                    Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+                    Err(reason) => Value::Failed(Arc::from(reason.as_str())),
                 }
             }
             ExprKind::Solve {
@@ -946,7 +1010,7 @@ impl<'p> Interp<'p, '_> {
                 search,
             } => match self.solve(left, right, var, search, span)? {
                 Ok(v) => v,
-                Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+                Err(reason) => Value::Failed(Arc::from(reason.as_str())),
             },
             ExprKind::Optimise {
                 maximise,
@@ -956,7 +1020,7 @@ impl<'p> Interp<'p, '_> {
                 high,
             } => match self.optimise(*maximise, expr, var, low, high, span)? {
                 Ok(v) => v,
-                Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+                Err(reason) => Value::Failed(Arc::from(reason.as_str())),
             },
             ExprKind::Matrix(rows) => self.matrix_literal(rows)?,
             ExprKind::MatrixOp { op, args } => self.matrix_op(*op, args, span)?,
@@ -1085,7 +1149,7 @@ impl<'p> Interp<'p, '_> {
         if module == "matrix" {
             return Ok(Ok(match matrix::module_function(base, &values[0], span)? {
                 Ok(v) => v,
-                Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+                Err(reason) => Value::Failed(Arc::from(reason.as_str())),
             }));
         }
         let result = stdlib::call(module, base, &values);
@@ -1110,6 +1174,9 @@ impl<'p> Interp<'p, '_> {
             return result.map(Value::Whole).ok_or_else(|| whole_overflow(span));
         }
         let (params, body) = *self.formulas.get(name).ok_or_else(|| internal(span))?;
+        if let Some(v) = self.call_native(name, params, &args) {
+            return Ok(v);
+        }
         let mut scope = HashMap::new();
         for ((param, v), arg) in params.iter().zip(args).zip(exprs) {
             let (v, decimals) = match &param.ty {
@@ -1126,7 +1193,11 @@ impl<'p> Interp<'p, '_> {
             scope.insert(param.name.text.as_str(), Slot { value: v, decimals });
         }
         let saved = std::mem::replace(&mut self.scopes, vec![scope]);
+        let saved_capture = self.capture.take();
+        self.formula_depth += 1;
         let flow = self.statements(&body.statements);
+        self.formula_depth -= 1;
+        self.capture = saved_capture;
         self.scopes = saved;
         match flow? {
             Flow::Answer(v) => Ok(v),
@@ -1155,10 +1226,10 @@ impl<'p> Interp<'p, '_> {
                 Some(n) => fix(v, n, &format!("`{}`", field.name.text), vspan)?,
                 None => v,
             };
-            out.push((Rc::from(field.name.text.as_str()), v));
+            out.push((Arc::from(field.name.text.as_str()), v));
         }
-        Ok(Value::Record(Rc::new(Record {
-            name: Rc::from(record.text.as_str()),
+        Ok(Value::Record(Arc::new(Record {
+            name: Arc::from(record.text.as_str()),
             fields: out,
         })))
     }
@@ -1172,7 +1243,7 @@ impl<'p> Interp<'p, '_> {
                     .iter()
                     .map(|e| self.convert_as(e.clone(), to, span))
                     .collect::<R<Vec<_>>>()?;
-                Value::Matrix(Rc::new(value::Matrix {
+                Value::Matrix(Arc::new(value::Matrix {
                     rows: m.rows,
                     cols: m.cols,
                     data,
@@ -1184,7 +1255,7 @@ impl<'p> Interp<'p, '_> {
                 let k = |n: num::Num| {
                     if approx { num::Num::Approx(n.f()) } else { n }
                 };
-                Value::Jet(Rc::new(value::Jet {
+                Value::Jet(Arc::new(value::Jet {
                     value,
                     d1: k(j.d1),
                     d2: k(j.d2),
@@ -1261,7 +1332,7 @@ impl<'p> Interp<'p, '_> {
                 Value::Money(part, currency.clone())
             })
             .collect();
-        Ok(Value::List(Rc::new(parts)))
+        Ok(Value::List(Arc::new(parts)))
     }
 
     fn aggregate(&mut self, kind: Aggregate, items: &[Value], span: Span) -> R<Value> {
@@ -1324,6 +1395,29 @@ impl<'p> Interp<'p, '_> {
     }
 
     // ===== calculations =====
+
+    /// Calls the machine code of formula `name`, if it has some and these inputs suit
+    /// it. `None` means the interpreter works the call out (it gives the same answer,
+    /// and says what is wrong if anything is).
+    fn call_native(&self, name: &str, params: &[Param], args: &[Value]) -> Option<Value> {
+        let compiled = self.native.as_ref()?.get(name)?;
+        let mut raw = Vec::with_capacity(args.len());
+        for (p, v) in params.iter().zip(args) {
+            let kind = &p.ty.as_ref()?.kind;
+            raw.push(match coerce(v.clone(), kind) {
+                Value::Whole(n) => n as u64,
+                Value::Approx(x) => x.to_bits(),
+                Value::YesNo(b) => u64::from(b),
+                _ => return None,
+            });
+        }
+        let answer = compiled.call(&raw)?;
+        Some(match compiled.answer {
+            doll_native::Kind::Whole => Value::Whole(answer as i64),
+            doll_native::Kind::Approx => Value::Approx(f64::from_bits(answer)),
+            doll_native::Kind::YesNo => Value::YesNo(answer != 0),
+        })
+    }
 
     fn binary(
         &mut self,

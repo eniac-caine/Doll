@@ -8,6 +8,7 @@
 mod data;
 mod library;
 mod maths;
+mod speed;
 mod ty;
 
 pub use ty::{Currency, Ty};
@@ -62,6 +63,7 @@ pub fn check_files(program: &Program, source: &str, starts: &[usize]) -> Vec<Dia
         top_names: HashMap::new(),
         scopes: vec![HashMap::new()],
         formula: None,
+        parallel: None,
         stack: Vec::new(),
         cache: HashMap::new(),
         cycles: HashSet::new(),
@@ -172,6 +174,7 @@ struct FormulaDef<'p> {
     name: &'p Name,
     params: &'p [Param],
     body: &'p Block,
+    realtime: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +201,8 @@ struct Answer {
 
 struct FormulaCtx {
     name: String,
+    /// A `realtime formula`, which must always be fast.
+    realtime: bool,
     answers: Vec<(Ty, Option<u32>, Span)>,
     can_fail: bool,
 }
@@ -227,6 +232,8 @@ struct Checker<'p> {
     scopes: Vec<HashMap<String, Binding>>,
     /// The formula being checked, if any.
     formula: Option<FormulaCtx>,
+    /// While checking the body of `for each … at the same time`.
+    parallel: Option<speed::Parallel>,
     /// Formulas being worked out, innermost last; used to find formulas that use themselves.
     stack: Vec<String>,
     /// The answer of each formula for each combination of input kinds.
@@ -375,7 +382,12 @@ impl<'p> Checker<'p> {
 
         for stmt in &program.statements {
             match &stmt.kind {
-                StmtKind::Formula { name, params, body } => {
+                StmtKind::Formula {
+                    name,
+                    params,
+                    body,
+                    realtime,
+                } => {
                     if BUILTINS.contains(&name.text.as_str()) {
                         self.problem_help(
                             format!("`{}` is already a built-in formula.", name.text),
@@ -399,8 +411,15 @@ impl<'p> Checker<'p> {
                             "give one of them a different name",
                         );
                     } else {
-                        self.formulas
-                            .insert(&name.text, FormulaDef { name, params, body });
+                        self.formulas.insert(
+                            &name.text,
+                            FormulaDef {
+                                name,
+                                params,
+                                body,
+                                realtime: *realtime,
+                            },
+                        );
                     }
                 }
                 StmtKind::Binding { name, .. }
@@ -657,7 +676,10 @@ impl<'p> Checker<'p> {
     }
 
     /// A name that may change, or a report of why it can't.
-    fn changeable(&mut self, name: &Name) -> Option<Binding> {
+    fn changeable(&mut self, name: &Name, adding: bool) -> Option<Binding> {
+        if !self.parallel_change(name, adding) {
+            return None;
+        }
         if let Some(base) = self.test_base {
             let depth = self
                 .scopes
@@ -806,6 +828,7 @@ impl<'p> Checker<'p> {
                 decimals,
             } => self.declaration(name, value, *decimals, NameKind::Changing),
             StmtKind::ListBinding { name, items } => {
+                self.realtime_list(stmt.span);
                 // `shares are split 100 USD into 3;`: one item that is already a list
                 // names that list.
                 if let [only] = items.as_slice() {
@@ -831,7 +854,7 @@ impl<'p> Checker<'p> {
                 let ty = Ty::List(Box::new(elem.unwrap_or(Ty::Unknown)));
                 self.declare(name, &Val::exact(ty, places), NameKind::Fixed, None);
             }
-            StmtKind::Reassign { name, value } => match self.changeable(name) {
+            StmtKind::Reassign { name, value } => match self.changeable(name, false) {
                 Some(b) => {
                     let v = self.expr_expecting(value, &b.ty);
                     self.assign(name, &b, &v, value.span);
@@ -843,7 +866,7 @@ impl<'p> Checker<'p> {
             },
             StmtKind::Add { amount, target } | StmtKind::Subtract { amount, target } => {
                 let v = self.expr(amount);
-                if let Some(b) = self.changeable(target) {
+                if let Some(b) = self.changeable(target, true) {
                     let op = if matches!(stmt.kind, StmtKind::Add { .. }) {
                         BinaryOp::Add
                     } else {
@@ -910,7 +933,12 @@ impl<'p> Checker<'p> {
                 let names = self.loop_name(var, Ty::Whole, NameKind::Counter);
                 self.block(body, names);
             }
-            StmtKind::ForIn { var, list, body } => {
+            StmtKind::ForIn {
+                var,
+                list,
+                body,
+                parallel,
+            } => {
                 let v = self.expr(list);
                 let v = self.present(v, list.span);
                 let elem = match v.ty {
@@ -929,7 +957,13 @@ impl<'p> Checker<'p> {
                     }
                 };
                 let names = self.loop_name(var, elem, NameKind::Item);
-                self.block(body, names);
+                if *parallel {
+                    self.parallel_body(|c| {
+                        c.block(body, names);
+                    });
+                } else {
+                    self.block(body, names);
+                }
             }
             StmtKind::Formula { name, .. } => {
                 if let Some(def) = self.formulas.get(name.text.as_str()).copied()
@@ -1277,8 +1311,10 @@ impl<'p> Checker<'p> {
             })
             .collect();
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![inputs]);
+        let saved_parallel = self.parallel.take();
         let saved_ctx = self.formula.replace(FormulaCtx {
             name: def.name.text.clone(),
+            realtime: def.realtime,
             answers: Vec::new(),
             can_fail: false,
         });
@@ -1289,6 +1325,7 @@ impl<'p> Checker<'p> {
         self.stack.pop();
         let ctx = std::mem::replace(&mut self.formula, saved_ctx).expect("formula context");
         self.scopes = saved_scopes;
+        self.parallel = saved_parallel;
 
         if !always {
             self.problem_help(
@@ -1494,6 +1531,7 @@ impl<'p> Checker<'p> {
     /// used, so its answer is reported unless `or else` or `or stop` follows.
     fn expr(&mut self, e: &'p Expr) -> Val {
         let v = self.expr_raw(e);
+        self.realtime_rules(e, &v);
         if let Ty::Fallible(inner) = v.ty {
             let name = match &e.kind {
                 ExprKind::Call { callee, .. } => format!("`{}`", callee.text),
@@ -1557,7 +1595,10 @@ impl<'p> Checker<'p> {
             ExprKind::Text(_) => Val::of(Ty::Text),
             ExprKind::YesNo(_) => Val::of(Ty::YesNo),
             ExprKind::Name(n) => match self.lookup(n) {
-                Some(b) => Val::exact(b.ty, b.places),
+                Some(b) => {
+                    self.note_read(n, e.span);
+                    Val::exact(b.ty, b.places)
+                }
                 None => match self.options.get(n) {
                     Some(choice) => Val::of(Ty::Choice(choice.clone())),
                     None => match n.as_str() {
@@ -1873,6 +1914,7 @@ impl<'p> Checker<'p> {
                 Val::of(Ty::Random)
             }
             ExprKind::NextRandom { generator, .. } => {
+                self.parallel_random(generator);
                 match self.lookup(&generator.text) {
                     Some(b) if matches!(b.ty, Ty::Random | Ty::Unknown) => {
                         if b.kind != NameKind::Changing {

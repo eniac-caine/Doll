@@ -683,3 +683,72 @@ fn reading_data() {
         "A formula can't read data",
     );
 }
+
+#[test]
+fn realtime_formulas() {
+    ok("realtime formula spread(bid as whole, ask as whole) { answer ask - bid; }
+        realtime formula mid(bid as approximate, ask as approximate) { answer (bid + ask) / 2; }
+        realtime formula best(prices as list of whole) { answer largest of prices or else 0 as whole; }
+        realtime formula ticks(a as whole, b as whole) { answer quotient(a, b) + spread(a, b); }
+        realtime formula curve(x as approximate) { answer sqrt(x) + x ^ 2; }
+        show spread(1 as whole, 3 as whole), mid(1 as approximate, 2 as approximate);");
+    one(
+        "realtime formula f(a as decimal, b as decimal) { answer a / b; }",
+        "`f` is realtime, so it can't divide exact numbers | `quotient(…)`",
+    );
+    one(
+        "realtime formula f(a as whole) { xs are a, a; answer count of xs; }",
+        "`f` is realtime, so it can't make a new list.",
+    );
+    one(
+        "formula g(a as whole) { answer a; } realtime formula f(a as whole) { answer g(a); }",
+        "`f` is realtime, so it can only use realtime formulas, and `g` isn't one. | `realtime formula g(…)`",
+    );
+    one(
+        "realtime formula f(a as decimal) { answer sqrt(a); }",
+        "can't work out `sqrt` exactly",
+    );
+    one(
+        "realtime formula f(xs as list of decimal) { answer median of xs; }",
+        "`f` is realtime, so it can't use `median of`.",
+    );
+    one(
+        "realtime formula f(a as decimal) { answer a ^ 2; }",
+        "can't work out an exact power",
+    );
+}
+
+#[test]
+fn parallel_loops() {
+    ok("xs are 1, 2, 3; total starts at 0;
+        for each x in xs at the same time { y is x * 2; show y; add y to total; subtract 1 from total; }
+        show total;");
+    one(
+        "xs are 1, 2, 3; total starts at 0;
+         for each x in xs at the same time { total becomes total + x; }",
+        "Every item of this loop would change `total` at the same time | `add … to total`",
+    );
+    one(
+        "xs are 1, 2, 3; total starts at 0;
+         for each x in xs at the same time { add x to total; show total; }",
+        "`total` changes inside this loop, so it can't be read inside it",
+    );
+    one(
+        "use random; g starts at random with seed 1; xs are 1, 2;
+         for each x in xs at the same time { show next normal from g; }",
+        "Every item of this loop would take numbers from `g` at the same time",
+    );
+    // An inner loop's changes count for the outer loop.
+    one(
+        "xs are 1, 2; total starts at 0;
+         for each x in xs at the same time {
+             for each y in xs at the same time { add y to total; }
+             show total;
+         }",
+        "`total` changes inside this loop",
+    );
+    // Values named inside an item are its own.
+    ok(
+        "xs are 1, 2; for each x in xs at the same time { n starts at 0; n becomes n + x; show n; }",
+    );
+}

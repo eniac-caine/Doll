@@ -14,7 +14,7 @@ use crate::{Interp, R, internal, problem};
 use doll_syntax::Span;
 use doll_syntax::ast::{BinaryOp, Expr, MatrixOp};
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 type Grid = Vec<Vec<Num>>;
 
@@ -29,7 +29,7 @@ fn size(rows: usize, cols: usize) -> String {
 }
 
 fn matrix(rows: usize, cols: usize, data: Vec<Value>) -> Value {
-    Value::Matrix(Rc::new(Matrix { rows, cols, data }))
+    Value::Matrix(Arc::new(Matrix { rows, cols, data }))
 }
 
 fn grid(m: &Matrix, span: Span) -> R<Grid> {
@@ -532,7 +532,7 @@ pub(crate) fn module_function(name: &str, m: &Value, span: Span) -> R<Result<Val
         }
         Ok(())
     };
-    let list = |items: Vec<Value>| Value::List(Rc::new(items));
+    let list = |items: Vec<Value>| Value::List(Arc::new(items));
     Ok(match name {
         "cholesky" => {
             square(name)?;
@@ -704,7 +704,7 @@ impl<'p> Interp<'p, '_> {
                     }
                     out.push(sum.ok_or_else(|| internal(span))?);
                 }
-                Ok(Value::List(Rc::new(out)))
+                Ok(Value::List(Arc::new(out)))
             }
             (Value::Matrix(a), x) => {
                 let data = a
@@ -737,14 +737,14 @@ impl<'p> Interp<'p, '_> {
         Ok((i - 1) as usize)
     }
 
-    fn matrix_value(&mut self, e: &'p Expr) -> R<Rc<Matrix>> {
+    fn matrix_value(&mut self, e: &'p Expr) -> R<Arc<Matrix>> {
         match self.expr(e)? {
             Value::Matrix(m) => Ok(m),
             _ => Err(internal(e.span)),
         }
     }
 
-    fn list_value(&mut self, e: &'p Expr) -> R<Rc<Vec<Value>>> {
+    fn list_value(&mut self, e: &'p Expr) -> R<Arc<Vec<Value>>> {
         match self.expr(e)? {
             Value::List(l) => Ok(l),
             _ => Err(internal(e.span)),
@@ -809,12 +809,12 @@ impl<'p> Interp<'p, '_> {
             MatrixOp::Row => {
                 let m = self.matrix_value(&args[1])?;
                 let r = self.index(&args[0], m.rows, "row")?;
-                Value::List(Rc::new((0..m.cols).map(|c| m.at(r, c).clone()).collect()))
+                Value::List(Arc::new((0..m.cols).map(|c| m.at(r, c).clone()).collect()))
             }
             MatrixOp::Column => {
                 let m = self.matrix_value(&args[1])?;
                 let c = self.index(&args[0], m.cols, "column")?;
-                Value::List(Rc::new((0..m.rows).map(|r| m.at(r, c).clone()).collect()))
+                Value::List(Arc::new((0..m.rows).map(|r| m.at(r, c).clone()).collect()))
             }
             MatrixOp::Element => {
                 let m = self.matrix_value(&args[2])?;
@@ -851,7 +851,9 @@ impl<'p> Interp<'p, '_> {
                 let k = kind_of(&g);
                 match at!(span, solve_grid(g, identity(m.rows, k))) {
                     Some(inv) => from_grid(&inv),
-                    None => Value::Failed(Rc::from("the matrix is singular, so it has no inverse")),
+                    None => {
+                        Value::Failed(Arc::from("the matrix is singular, so it has no inverse"))
+                    }
                 }
             }
             MatrixOp::LinearSolve => {
@@ -884,9 +886,9 @@ impl<'p> Interp<'p, '_> {
                 let template = v[0].clone();
                 match at!(span, solve_grid(grid(&m, span)?, b)) {
                     Some(x) => {
-                        Value::List(Rc::new(x.iter().map(|r| like(&template, r[0])).collect()))
+                        Value::List(Arc::new(x.iter().map(|r| like(&template, r[0])).collect()))
                     }
-                    None => Value::Failed(Rc::from(
+                    None => Value::Failed(Arc::from(
                         "the matrix is singular, so the system has no single answer",
                     )),
                 }
@@ -934,7 +936,7 @@ impl<'p> Interp<'p, '_> {
                         )?;
                         out.push(self.binary(BinaryOp::Subtract, a, b, false, false, span)?);
                     }
-                    Value::List(Rc::new(out))
+                    Value::List(Arc::new(out))
                 } else {
                     let mut sum: Option<Value> = None;
                     for (a, b) in u.iter().zip(v.iter()) {
@@ -1012,7 +1014,7 @@ impl<'p> Interp<'p, '_> {
                                 self.binary(bop, x.clone(), y.clone(), false, false, span)
                             })
                             .collect::<R<Vec<_>>>()?;
-                        Value::List(Rc::new(data))
+                        Value::List(Arc::new(data))
                     }
                     _ => return Err(internal(span)),
                 }

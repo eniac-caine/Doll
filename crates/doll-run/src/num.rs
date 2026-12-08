@@ -7,7 +7,7 @@ use crate::decimal::{ArithError, Dec};
 use crate::hp::{self, MathError};
 use crate::value::Value;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Num {
@@ -215,7 +215,7 @@ pub fn like(template: &Value, n: Num) -> Value {
 }
 
 /// A value holding money in `currency`, or a plain number.
-pub fn money_or_number(currency: Option<&Rc<str>>, n: Num) -> Value {
+pub fn money_or_number(currency: Option<&Arc<str>>, n: Num) -> Value {
     match (currency, n) {
         (Some(c), Num::Exact(d)) => Value::Money(d, c.clone()),
         (_, Num::Approx(x)) => Value::Approx(x),

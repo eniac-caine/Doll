@@ -6,10 +6,10 @@ use crate::value::Value;
 use crate::{Interp, R, internal, problem};
 use doll_syntax::Span;
 use doll_syntax::ast::{BinaryOp, Expr, SignalOp};
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl<'p> Interp<'p, '_> {
-    fn series(&mut self, e: &'p Expr) -> R<Rc<Vec<Value>>> {
+    fn series(&mut self, e: &'p Expr) -> R<Arc<Vec<Value>>> {
         match self.expr(e)? {
             Value::List(items) => Ok(items),
             _ => Err(internal(e.span)),
@@ -57,7 +57,7 @@ impl<'p> Interp<'p, '_> {
 
     pub(crate) fn signal(&mut self, op: SignalOp, args: &'p [Expr], span: Span) -> R<Value> {
         let x = self.series(&args[0])?;
-        let list = |v: Vec<Value>| Value::List(Rc::new(v));
+        let list = |v: Vec<Value>| Value::List(Arc::new(v));
         Ok(match op {
             SignalOp::Convolve => {
                 let b = self.series(&args[1])?;

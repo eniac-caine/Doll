@@ -528,12 +528,16 @@ impl Ctx<'_, '_> {
                 self.declare(var);
                 self.block(body);
             }
-            StmtKind::ForIn { var, list, body } => {
+            StmtKind::ForIn {
+                var, list, body, ..
+            } => {
                 self.expr(list);
                 self.declare(var);
                 self.block(body);
             }
-            StmtKind::Formula { name, params, body } => {
+            StmtKind::Formula {
+                name, params, body, ..
+            } => {
                 self.rename_def(name);
                 let saved = self.in_formula;
                 self.in_formula = true;

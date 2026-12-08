@@ -1,0 +1,49 @@
+// trading.doll: order-book spreads with `realtime` formulas, and a book of trades
+// valued with `for each … at the same time`.
+//
+// `realtime` formulas are checked to be predictably fast: no new lists, no exact
+// division. Formulas on whole, approximate and yes/no values run as native machine code.
+
+tick is 0.01 USD;
+
+realtime formula spread_in_ticks(bid as whole, ask as whole) {
+    answer ask - bid;
+}
+
+realtime formula crossed(bid as whole, ask as whole) {
+    answer bid >= ask;
+}
+
+realtime formula ticks_to_fill(best as whole, limit as whole, step as whole) {
+    gap is abs(limit - best);
+    answer quotient(gap + step - 1, step);
+}
+
+best_bid is 18_240 as whole;      // 182.40 USD
+best_ask is 18_243 as whole;      // 182.43 USD
+
+ticks is spread_in_ticks(best_bid, best_ask);
+show "Spread:", ticks, "ticks =", ticks * tick;              // 3 ticks = 0.03 USD
+show "Crossed:", crossed(best_bid, best_ask);                // no
+show "Steps to fill:", ticks_to_fill(best_bid, 18_250 as whole, 4 as whole);   // 3
+
+record Trade {
+    symbol as text;
+    quantity as whole;
+    price as money;
+}
+
+aapl is Trade with symbol "AAPL", quantity 100 as whole, price 182.40 USD;
+msft is Trade with symbol "MSFT", quantity -50 as whole, price 411.10 USD;
+nvda is Trade with symbol "NVDA", quantity 20 as whole, price 120.75 USD;
+trades are aapl, msft, nvda;
+
+// Each trade is valued on its own; the output and the totals come out in list order,
+// exactly as if the trades were done one after another.
+exposure starts at 0 USD;
+for each trade in trades at the same time {
+    value is trade.price * trade.quantity;
+    show trade.symbol, value;
+    add value to exposure;
+}
+show "Net exposure:", exposure;                              // 100.00 USD

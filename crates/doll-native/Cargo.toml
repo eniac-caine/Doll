@@ -1,0 +1,25 @@
+[package]
+name = "doll-native"
+description = "Compiles Doll formulas on whole and approximate numbers to native machine code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cranelift-codegen = "0.121.2"
+cranelift-frontend = "0.121.2"
+cranelift-jit = "0.121.2"
+cranelift-module = "0.121.2"
+cranelift-native = "0.121.2"
+doll-syntax = { path = "../doll-syntax" }
+libm = "0.2.16"
+
+# Machine code can only be called through `unsafe`; this crate allows it in one
+# documented place (src/jit.rs), and nowhere else in Doll.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -5,7 +5,7 @@
 Doll makes exact decimal arithmetic the default and checks currencies and percentages
 when a program compiles. It guarantees memory safety without a garbage collector.
 Its syntax uses plain English keywords, statements end with `;`, and blocks go in `{ }`.
-The compiler is written in Rust. Today it runs programs with its own interpreter; native code generation through LLVM arrives in 0.6.
+The compiler is written in Rust. It runs programs with its own interpreter and compiles formulas on whole and approximate numbers to native machine code.
 
 ```doll
 price is 19.99 USD;
@@ -23,11 +23,12 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.5 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.6 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
-> reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)) and the
+> reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)), `realtime`
+> formulas, parallel loops, native code for number formulas and the
 > `maths`, `stats`, `random`, `finance`, `matrix` and `signal` libraries
 > ([docs/library.md](docs/library.md)) all work. Features marked for later versions in the [roadmap](#roadmap) are
 > designed but not built yet.
@@ -73,7 +74,7 @@ show "Total:", total;     // Total: 64.77 USD
 | Absence and errors | No null (`missing`), no exceptions (`fail`); both must be handled |
 | Termination | Every program terminates: no `while` loops, no recursion |
 | Determinism | The same program gives the same result on every machine |
-| Execution | `doll run` runs a program straight away; `doll build` makes a standalone program (compiled to native code through LLVM from 0.6). Both behave identically. |
+| Execution | `doll run` runs a program straight away; `doll build` makes a standalone program. Formulas on whole and approximate numbers run as native machine code in both, with exactly the interpreter's results. |
 | Modules | Every file is a module; `shared` exports names; packages with `doll.toml` and a lock file |
 | Maths | Trigonometry, automatic differentiation, integration, equation solving, matrices, convolution, statistics, finance |
 | Source files | `.doll`, UTF-8 |
@@ -236,9 +237,15 @@ for each month from 1 to 12 {
 for each payment in payments {
     show payment;
 }
+
+for each loan in loans at the same time {   // items may run in parallel
+    add payment_of(loan) to total;          // added in list order afterwards
+}
 ```
 
 All loops are bounded. Doll has no `while` loop and no recursion, so every program terminates.
+A loop marked `at the same time` always gives exactly the result of working in order: its
+output comes in list order, and outside names change only through `add` and `subtract`.
 
 ---
 
@@ -257,8 +264,10 @@ formula monthly_payment(loan as money, yearly_rate as percent, months as whole) 
 payment is monthly_payment(200_000 USD, 6%, 360);    // 1199.10 USD
 ```
 
-A `realtime formula` is checked at compile time never to allocate memory or block.
-Trading systems use it for code with strict latency requirements.
+A `realtime formula` is checked to stay predictably fast: it makes no new lists, never
+divides exact numbers, and never waits on files. Trading systems use it for code with
+strict latency requirements. Formulas on `whole` and `approximate` numbers run as native
+machine code, with exactly the interpreter's results.
 
 ---
 
@@ -486,7 +495,7 @@ Doll also adds checks that Rust doesn't have:
 - currency and percent checking
 - no silent loss of decimal places
 - guaranteed termination
-- `realtime` checks against allocation and blocking
+- `realtime` checks for predictable speed
 
 Errors are reported in plain English with the location and a suggested fix:
 
@@ -524,15 +533,17 @@ source (.doll)
   → lexer → parser → name checker
   → kind checker     types, number kinds, currencies, percents, decimal places,
                      missing values, failures
-  → safety checker   exhaustive checks, termination, realtime rules
-  → Doll IR → LLVM IR → native binary
+  → safety checker   exhaustive checks, termination, realtime rules,
+                     parallel-loop rules
+  → interpreter      runs the program; formulas on whole, approximate and yes/no
+                     numbers become native machine code (Cranelift) at start-up
 ```
 
 | Doll type | Runtime representation |
 |---|---|
 | `decimal`, percent | IEEE 754 decimal128 (BID encoding) |
 | money | a `decimal`; the currency exists only at compile time, at zero runtime cost |
-| `whole` | 64-bit integer with LLVM overflow-checked operations |
+| `whole` | 64-bit integer with overflow-checked operations |
 | `approximate` | binary64, strict mode, correctly rounded maths functions |
 | date | 32-bit day count |
 | record | fields stored side by side |
@@ -557,7 +568,8 @@ cargo run -p doll-cli -- run examples/shop.doll
 | `crates/doll-types` | Type checker: number kinds, currencies, percentages, formulas |
 | `crates/doll-load` | Loads a program with the files, library modules and packages it uses |
 | `crates/doll-data` | Reads tables from CSV, Excel and SQLite files |
-| `crates/doll-run` | Interpreter, exact 34-digit decimal arithmetic and the standard library |
+| `crates/doll-native` | Compiles formulas on whole and approximate numbers to machine code |
+| `crates/doll-run` | Interpreter, exact 34-digit decimal arithmetic, parallel loops and the standard library |
 | `crates/doll-pkg` | Packages: `doll.toml`, `doll.lock` and fetching dependencies |
 | `crates/doll-cli` | The `doll` command |
 | `examples/` | Example programs; each `.out` file holds the exact output the tests expect |
@@ -566,7 +578,7 @@ cargo run -p doll-cli -- run examples/shop.doll
 ## Tooling
 
 ```
-doll run   model.doll     # compile and run straight away
+doll run   model.doll     # compile and run straight away (`--interpret`: no native code)
 doll build model.doll     # make a standalone program
 doll check model.doll     # type-check and report problems only
 doll test  model.doll     # run the tests in the file
@@ -614,7 +626,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.3** ✓ | Modules (`use`, `shared`), dates, tests; `maths` (including trigonometry), `stats`, `random`, `finance` |
 | **0.4** ✓ | Derivatives, integrals, `solve`, matrices and vectors, convolution |
 | **0.5** ✓ | Packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`); reading CSV, Excel and SQLite data |
-| 0.6 | Native code through LLVM; safe parallelism; `realtime` formulas |
+| **0.6** ✓ | Native code for number formulas (Cranelift); safe parallelism; `realtime` formulas |
 | 0.7 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 

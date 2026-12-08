@@ -23,7 +23,7 @@ use doll_syntax::Span;
 use doll_syntax::ast::{BinaryOp, Expr, Name, Search};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Turns a plain-number error into a problem at `span`.
 macro_rules! at {
@@ -44,7 +44,7 @@ fn split(v: &Value) -> (Value, Num, Num) {
 }
 
 fn jet(value: Value, d1: Num, d2: Num) -> Value {
-    Value::Jet(Rc::new(Jet { value, d1, d2 }))
+    Value::Jet(Arc::new(Jet { value, d1, d2 }))
 }
 
 fn dec(text: &str) -> Num {

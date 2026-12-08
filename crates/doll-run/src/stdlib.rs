@@ -9,7 +9,7 @@ use crate::hp::{self, MathError};
 use crate::value::{Record, Value, minor_units};
 use doll_syntax::library::tagged;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Why a function has no answer. Becomes a "Problem on line …" unless `or else` or
 /// `or stop` handles it.
@@ -220,7 +220,7 @@ pub fn list_statistic(word: &str, items: &[Value]) -> L<Value> {
                 .iter()
                 .map(|q| percentile_of(items, Dec::parse(q).unwrap_or(Dec::ZERO)))
                 .collect::<L<Vec<_>>>()?;
-            Ok(Value::List(Rc::new(qs)))
+            Ok(Value::List(Arc::new(qs)))
         }
         "variance" => {
             if approximate {
@@ -622,19 +622,19 @@ fn stats(name: &str, a: &[Value]) -> L<Value> {
 }
 
 fn regression(intercept: Dec, slope: Dec, r2: Dec) -> L<Value> {
-    Ok(Value::Record(Rc::new(Record {
-        name: Rc::from(tagged("Regression", "stats").as_str()),
+    Ok(Value::Record(Arc::new(Record {
+        name: Arc::from(tagged("Regression", "stats").as_str()),
         fields: vec![
-            (Rc::from("intercept"), Value::Decimal(intercept)),
-            (Rc::from("slope"), Value::Decimal(slope)),
-            (Rc::from("r_squared"), Value::Decimal(r2)),
+            (Arc::from("intercept"), Value::Decimal(intercept)),
+            (Arc::from("slope"), Value::Decimal(slope)),
+            (Arc::from("r_squared"), Value::Decimal(r2)),
         ],
     })))
 }
 
 // ===== finance =====
 
-fn money(v: &Value) -> L<(Dec, Rc<str>)> {
+fn money(v: &Value) -> L<(Dec, Arc<str>)> {
     match v {
         Value::Money(d, c) => Ok((*d, c.clone())),
         _ => Err(internal()),
@@ -764,7 +764,7 @@ struct BlackScholes {
     root_t: Dec,
 }
 
-fn black_scholes(a: &[Value]) -> L<(BlackScholes, Rc<str>)> {
+fn black_scholes(a: &[Value]) -> L<(BlackScholes, Arc<str>)> {
     let call = match &a[0] {
         Value::Choice(o) => doll_syntax::display_name(o) == "call",
         _ => return Err(internal()),
@@ -845,17 +845,17 @@ fn installment(
     interest: Dec,
     principal: Dec,
     balance: Dec,
-    c: &Rc<str>,
+    c: &Arc<str>,
 ) -> Value {
     let m = |d: Dec| Value::Money(d, c.clone());
-    Value::Record(Rc::new(Record {
-        name: Rc::from(tagged("Installment", "finance").as_str()),
+    Value::Record(Arc::new(Record {
+        name: Arc::from(tagged("Installment", "finance").as_str()),
         fields: vec![
-            (Rc::from("number"), Value::Whole(n)),
-            (Rc::from("payment"), m(payment)),
-            (Rc::from("interest"), m(interest)),
-            (Rc::from("principal"), m(principal)),
-            (Rc::from("balance"), m(balance)),
+            (Arc::from("number"), Value::Whole(n)),
+            (Arc::from("payment"), m(payment)),
+            (Arc::from("interest"), m(interest)),
+            (Arc::from("principal"), m(principal)),
+            (Arc::from("balance"), m(balance)),
         ],
     }))
 }
@@ -866,7 +866,7 @@ fn bond_flows(
     coupon_rate: &Value,
     years: &Value,
     frequency: &Value,
-) -> L<(Dec, Dec, i64, i64, Rc<str>)> {
+) -> L<(Dec, Dec, i64, i64, Arc<str>)> {
     let (face, cur) = money(face)?;
     let coupon_rate = exact(coupon_rate)?;
     let years = checked_count(years, "years")?;
@@ -952,7 +952,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             if !flows.iter().any(|f| f.is_negative())
                 || !flows.iter().any(|f| !f.is_negative() && !f.is_zero())
             {
-                return Ok(Value::Failed(Rc::from(
+                return Ok(Value::Failed(Arc::from(
                     "the cash flows need both money paid and money received to have a rate of return",
                 )));
             }
@@ -967,7 +967,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             };
             match solve_rate(&|r| npv_f(r, &ff, &tf), &exact_npv, -0.999, 100.0)? {
                 Some(r) => Ok(Value::Percent(r)),
-                None => Ok(Value::Failed(Rc::from(
+                None => Ok(Value::Failed(Arc::from(
                     "no rate between -99.9% and 10000% makes the net present value zero",
                 ))),
             }
@@ -1009,7 +1009,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                 balance = arith(balance.checked_sub(principal))?;
                 rows.push(installment(i, paid, interest, principal, balance, &c));
             }
-            Ok(Value::List(Rc::new(rows)))
+            Ok(Value::List(Arc::new(rows)))
         }
         "bond_price" | "duration" | "convexity" => {
             let (face, coupon, n, frequency, c) = bond_flows(&a[0], &a[1], &a[3], &a[4])?;
@@ -1070,7 +1070,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             };
             match solve_rate(&f, &exact_f, -0.99 * fq, 100.0)? {
                 Some(y) => Ok(Value::Percent(y)),
-                None => Ok(Value::Failed(Rc::from("no yield gives that price"))),
+                None => Ok(Value::Failed(Arc::from("no yield gives that price"))),
             }
         }
         "accrued_interest" => {
@@ -1174,7 +1174,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             };
             match solve_rate(&f, &exact_f, 0.000_001, 10.0)? {
                 Some(v) if !v.is_negative() && !v.is_zero() => Ok(Value::Percent(v)),
-                _ => Ok(Value::Failed(Rc::from(
+                _ => Ok(Value::Failed(Arc::from(
                     "no volatility gives that option price",
                 ))),
             }
@@ -1190,7 +1190,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                     arith(w[1].checked_div(w[0]))?.checked_sub(one()),
                 )?));
             }
-            Ok(Value::List(Rc::new(out)))
+            Ok(Value::List(Arc::new(out)))
         }
         "volatility" => {
             let rs = exacts(list(&a[0])?)?;

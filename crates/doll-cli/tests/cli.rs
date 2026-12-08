@@ -336,3 +336,23 @@ fn the_example_package_runs() {
     let tests = succeeds(&doll_in(&app, &["test"]));
     assert!(tests.contains("2 tests passed"), "{tests}");
 }
+
+#[test]
+fn native_code_and_the_interpreter_agree() {
+    let trading = examples().join("trading.doll");
+    let path = trading.to_str().unwrap();
+    let native = succeeds(&doll(&["run", path]));
+    let interpreted = succeeds(&doll(&["run", "--interpret", path]));
+    assert_eq!(native, interpreted);
+    assert!(native.contains("Net exposure: 100.00 USD"), "{native}");
+
+    let dir = Scratch::new("native-build");
+    let out = dir.0.join("trading.exe");
+    let built = succeeds(&doll(&["build", path, "--output", out.to_str().unwrap()]));
+    assert!(
+        built.contains("3 formulas run as native machine code."),
+        "{built}"
+    );
+    let run = Command::new(&out).output().unwrap();
+    assert_eq!(succeeds(&run), native);
+}

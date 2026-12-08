@@ -9,7 +9,7 @@ use doll_data::{Cell, Place, Table};
 use doll_syntax::Span;
 use doll_syntax::ast::{ReadData, ReadPlace, TypeKind};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A column name or field name in a form that matches loosely: `Customer Name`,
 /// `customer-name` and `customer_name` are the same.
@@ -208,7 +208,7 @@ impl<'p> Interp<'p, '_> {
             kind => read_column(&table, kind, r, &file, self),
         };
         Ok(match result {
-            Ok(items) => Value::List(Rc::new(items)),
+            Ok(items) => Value::List(Arc::new(items)),
             Err(reason) => Value::Failed(reason.into()),
         })
     }
@@ -275,10 +275,10 @@ impl<'p> Interp<'p, '_> {
                     .cell_value(cell, &field.ty.kind, currency)
                     .and_then(|v| fixed(v, field.ty.decimals))
                     .map_err(|why| format!("{}: {why}.", where_()))?;
-                values.push((Rc::from(field.name.text.as_str()), v));
+                values.push((Arc::from(field.name.text.as_str()), v));
             }
-            out.push(Value::Record(Rc::new(Record {
-                name: Rc::from(record),
+            out.push(Value::Record(Arc::new(Record {
+                name: Arc::from(record),
                 fields: values,
             })));
         }
@@ -345,7 +345,7 @@ impl<'p> Interp<'p, '_> {
                     Cell::Text(_) | Cell::Number(_) => money(text, currency)?,
                     _ => return Err(not_a("an amount")),
                 };
-                Value::Money(d, Rc::from(currency))
+                Value::Money(d, Arc::from(currency))
             }
             TypeKind::Percent => {
                 let d = match cell {
@@ -360,7 +360,7 @@ impl<'p> Interp<'p, '_> {
                 .ok_or_else(|| not_a("a percentage"))?;
                 Value::Percent(d)
             }
-            TypeKind::Text => Value::Text(Rc::from(match cell {
+            TypeKind::Text => Value::Text(Arc::from(match cell {
                 Cell::Text(t) => t.clone(),
                 other => shown(other),
             })),
@@ -393,7 +393,7 @@ impl<'p> Interp<'p, '_> {
                     _ => None,
                 };
                 match found {
-                    Some(o) => Value::Choice(Rc::from(o.text.as_str())),
+                    Some(o) => Value::Choice(Arc::from(o.text.as_str())),
                     None => {
                         let names: Vec<String> = options
                             .iter()

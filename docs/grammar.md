@@ -1,6 +1,6 @@
-# Doll grammar: version 0.5
+# Doll grammar: version 0.6
 
-This document defines exactly which programs version 0.5 accepts. It is the reference for
+This document defines exactly which programs version 0.6 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -156,9 +156,10 @@ when     = "when" pattern { "," pattern } block ;
 pattern  = expr [ "to" expr ] ;
 
 repeat   = "repeat" expr "times" block ;
-for_each = "for" "each" NAME ( "from" expr "to" expr | "in" expr ) block ;
+for_each = "for" "each" NAME ( "from" expr "to" expr
+                              | "in" expr [ "at" "the" "same" "time" ] ) block ;
 
-formula  = "formula" NAME "(" [ param { "," param } ] ")" block ;
+formula  = [ "realtime" ] "formula" NAME "(" [ param { "," param } ] ")" block ;
 param    = NAME [ "as" type [ decimals ] ] ;
 answer   = "answer" expr ";" ;
 fail     = "fail" expr ";" ;
@@ -184,7 +185,10 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 
 - `formula`, `record`, `choice`, `test` and `use` may only appear at the top level of a file, not inside a block.
 - `answer` and `fail` may only appear inside a formula; `expect` only inside a test.
-- `shared` goes before a formula, record, choice, or a value named with `is` or `are`.
+- `shared` goes before a formula (`shared realtime formula …` too), record, choice, or a
+  value named with `is` or `are`.
+- `realtime` goes only before `formula`. `at the same time` is four ordinary words after
+  the list of a `for each … in`.
 - A statement whose last token is `}`, such as `a is matrix { 2, 1; 1, 3; }`, needs no `;`.
 - The `NUMBER` in `with N decimals` is a whole number from 0 to 30.
 - In `check`, the `otherwise` arm must come last.
@@ -363,11 +367,7 @@ list has no largest item.
 
 ### 5.4 Reserved for later versions
 
-These forms are reserved and the parser reports "not available until version X":
-
-| Form | Version |
-|---|---|
-| `realtime` | 0.6 |
+No forms are reserved in version 0.6.
 
 ---
 

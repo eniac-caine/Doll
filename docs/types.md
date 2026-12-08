@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.5)
+# Doll type and run-time rules (version 0.6)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -324,10 +324,46 @@ Sizes are checked when the program runs, and a mismatch names both sizes.
 - A formula can't read data, and neither can a file that other files use (§17): using a
   file never runs anything.
 
-## 21. Running (`doll run` and `doll build`)
+## 21. Speed: `realtime` formulas and parallel loops
+
+**`realtime formula`** marks a formula that must always be predictably fast, for hot
+trading paths. Inside it, these are problems:
+
+| Not allowed | Instead |
+|---|---|
+| making a new list or matrix (`are`, `split`, list and matrix phrases, `read from`) | pass lists in as inputs; `total of`, `count of`, `largest of`, `smallest of` and `item … of` read them |
+| dividing exact numbers, and `average of` on them (it divides) | `whole` numbers with `quotient(…)` and `remainder(…)`, or `approximate` numbers |
+| exact powers (`^` on decimals) | `approximate` numbers |
+| library functions on exact numbers, except `quotient`, `remainder`, `abs`, `min` and `max` | `approximate` numbers |
+| calling a formula that isn't `realtime` | mark it `realtime` too |
+| calculus, `solve`, `minimise`, random numbers, `median of` and the other `stats` phrases | |
+
+**`for each x in list at the same time { … }`** may work on the items in parallel. The
+result is always exactly what working through them in order gives:
+
+- `show` output appears in list order.
+- Names outside the loop can change only with `add … to` and `subtract … from`; the
+  changes are made in list order after the items are done. `becomes` on such a name is a
+  problem.
+- A name the loop changes can't be read inside it: each item would see an unfinished value.
+- A random generator named outside the loop can't be used inside it; make one per item.
+- If an item stops the program, the output of every item before it is shown first, and
+  the problem is the one that item has. Inside a formula, the items are done one at a
+  time.
+
+## 22. Running (`doll run` and `doll build`)
 
 The interpreter (`crates/doll-run`) runs programs that passed the checks above. A program
 made by `doll build` uses the same interpreter, so it always gives the same results.
+
+**Native code.** When a program starts, every formula whose inputs are declared `whole`,
+`approximate` or `yes_no`, and which works only with those kinds, is compiled to the
+computer's own machine code (with Cranelift, `crates/doll-native`). It gives exactly the
+interpreter's answers: the same overflow checks, the same IEEE operations in the same
+order, and the same maths functions. When native code meets anything that would stop the
+program or make a formula fail, the interpreter works that call out instead, so every
+message is the same. `doll run --interpret` runs every formula in the interpreter, to
+compare.
 
 **Arithmetic**
 

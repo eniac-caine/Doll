@@ -70,13 +70,19 @@ pub enum StmtKind {
         to: Expr,
         body: Block,
     },
-    /// `for each var in list { }`
-    ForIn { var: Name, list: Expr, body: Block },
-    /// `formula name(params) { }`
+    /// `for each var in list { }`, or `… at the same time { }` when `parallel`.
+    ForIn {
+        var: Name,
+        list: Expr,
+        body: Block,
+        parallel: bool,
+    },
+    /// `formula name(params) { }`, or `realtime formula …`.
     Formula {
         name: Name,
         params: Vec<Param>,
         body: Block,
+        realtime: bool,
     },
     /// `record Name { field as kind; … }`
     Record { name: Name, fields: Vec<Field> },
