@@ -33,6 +33,8 @@ enum Arg {
     Percents,
     Moneys,
     Dates,
+    /// A matrix of numbers.
+    Matrix,
 }
 
 /// What a function gives.
@@ -53,6 +55,12 @@ enum Res {
     Percents,
     Installments,
     Regression,
+    /// A matrix like the first input.
+    SameMatrix,
+    /// A list of matrices like the first input.
+    Matrices,
+    /// A list of the first input's element kind.
+    MatrixItems,
 }
 
 struct Sig {
@@ -152,6 +160,10 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
         ("finance", "volatility") => sig(&[A::Percents], Res::Percent),
         ("finance", "sharpe") => sig(&[A::Percents, A::Percent], Res::Decimal),
         ("finance", "value_at_risk") => sig(&[A::Percents, A::Percent], Res::Percent),
+        // matrix
+        ("matrix", "cholesky" | "eigenvectors") => may_fail(&[A::Matrix], Res::SameMatrix),
+        ("matrix", "eigenvalues") => may_fail(&[A::Matrix], Res::MatrixItems),
+        ("matrix", "lu" | "qr" | "svd") => sig(&[A::Matrix], Res::Matrices),
         _ => return None,
     })
 }
@@ -173,6 +185,7 @@ fn describe_arg(arg: Arg) -> &'static str {
         Arg::Percents => "a list of percentages",
         Arg::Moneys => "a list of amounts of money",
         Arg::Dates => "a list of dates",
+        Arg::Matrix => "a matrix of numbers",
     }
 }
 
@@ -208,6 +221,11 @@ fn fits(arg: Arg, v: &Val) -> bool {
         Arg::Percents => item(t, &|i| matches!(i, Ty::Percent | Ty::Unknown)),
         Arg::Moneys => item(t, &|i| matches!(i, Ty::Money(_) | Ty::Unknown)),
         Arg::Dates => item(t, &|i| matches!(i, Ty::Date | Ty::Unknown)),
+        Arg::Matrix => match t {
+            Ty::Matrix(inner) => is_real(inner),
+            Ty::Unknown => true,
+            _ => false,
+        },
     }
 }
 
@@ -353,6 +371,18 @@ impl<'p> Checker<'p> {
                 name: tagged("Regression", "stats"),
                 currency: None,
             },
+            Res::SameMatrix | Res::Matrices | Res::MatrixItems => {
+                let elem = match &vals[0].ty {
+                    Ty::Matrix(e) if **e == Ty::Approximate => Ty::Approximate,
+                    Ty::Matrix(_) => Ty::Decimal,
+                    _ => Ty::Unknown,
+                };
+                match sig.res {
+                    Res::SameMatrix => Ty::Matrix(Box::new(elem)),
+                    Res::Matrices => Ty::List(Box::new(Ty::Matrix(Box::new(elem)))),
+                    _ => Ty::List(Box::new(elem)),
+                }
+            }
         };
         let places = match &ty {
             Ty::Whole => Some(0),

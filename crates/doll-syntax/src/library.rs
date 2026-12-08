@@ -102,6 +102,23 @@ pub const MODULES: &[Module] = &[
         prelude: "",
     },
     Module {
+        name: "matrix",
+        functions: &[
+            own("cholesky", "matrix"),
+            own("lu", "matrix"),
+            own("qr", "matrix"),
+            own("eigenvalues", "matrix"),
+            own("eigenvectors", "matrix"),
+            own("svd", "matrix"),
+        ],
+        prelude: "",
+    },
+    Module {
+        name: "signal",
+        functions: &[],
+        prelude: "",
+    },
+    Module {
         name: "finance",
         functions: &[
             own("pmt", "finance"),
@@ -145,12 +162,8 @@ shared record Installment {
 ];
 
 /// Standard modules that later versions add.
-pub const LATER_MODULES: &[(&str, &str)] = &[
-    ("matrix", "0.4"),
-    ("signal", "0.4"),
-    ("dates", "a later version"),
-    ("text", "a later version"),
-];
+pub const LATER_MODULES: &[(&str, &str)] =
+    &[("dates", "a later version"), ("text", "a later version")];
 
 pub fn module(name: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.name == name)

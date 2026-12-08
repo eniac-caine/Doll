@@ -528,3 +528,101 @@ fn a_single_list_item_names_that_list() {
         "You can't add a list of amounts in USD",
     );
 }
+
+// ----- 0.4 -----
+
+#[test]
+fn derivatives_follow_units() {
+    ok("d is derivative of x ^ 3 + 2 * x by x at 2; show d + 1;");
+    ok("d is second derivative of x ^ 3 by x at 2; show d;");
+    ok(
+        "formula price(r as percent) { answer 1000 USD / (1 + r) ^ 10; }
+        d is derivative of price(r) by r at 4%; show d + 1 USD;",
+    );
+    ok("formula value(s as money) { answer s * 2; }
+        d is derivative of value(s) by s at 100 USD; show d + 1;");
+    one(
+        "d is derivative of x * 2 by x at 1 USD; show d + 1 USD;",
+        "You can't add money and a decimal number.",
+    );
+    one(
+        "d is derivative of 5 by x at 1 USD;",
+        "A derivative of a decimal number by money",
+    );
+    one(
+        "y is 1; d is derivative of y * 2 by y at 1;",
+        "`y` already has a value",
+    );
+    ok("g are gradient of a * b + a by a, b at 2, 3; show total of g;");
+    one(
+        "g are gradient of a * b by a, b at 2;",
+        "`gradient` has 2 variables but 1 values after `at`.",
+    );
+}
+
+#[test]
+fn integrals_and_solving_must_be_handled() {
+    ok("a is integral of x ^ 2 by x from 0 to 3 or stop; show a;");
+    one(
+        "a is integral of x ^ 2 by x from 0 to 3;",
+        "can fail, but nothing here says what to do if it does",
+    );
+    ok("a is integral of 100 USD by t from 0 to 2 or else 0 USD; show a + 1 USD;");
+    one(
+        "a is integral of x by x from 1 USD to 2 USD or stop;",
+        "Multiplying money by money has no meaning.",
+    );
+    ok("r is solve x ^ 2 == 2 by x starting at 1 or else 0; show r;");
+    ok("r is solve x * 2 == 10 USD by x between 0 USD and 100 USD or stop; show r + 1 USD;");
+    one(
+        "r is solve x * 2 == 10 USD by x between 0 and 100 or stop;",
+        "You can't compare money and a decimal number.",
+    );
+    ok("m is minimise (x - 1) ^ 2 by x between 0 and 3 or stop; show m;");
+}
+
+#[test]
+fn matrices() {
+    ok("a is matrix { 2, 1; 1, 3; };
+        v are 3, 5;
+        p is a * a; t is transpose of a; d is determinant of a;
+        x are solve a with v or stop;
+        inv is inverse of a or stop;
+        n is item 2, 1 of a;
+        b is a * 2 + identity 2;
+        w are a * v;
+        show p, t, d + 1, total of x, inv, n + 1, b, w;");
+    one(
+        "a is matrix { 1, 2; 3; };",
+        "Row 2 has 1 items, but row 1 has 2",
+    );
+    one(
+        "a is matrix { 1 USD, 2 USD; 3 USD, 4 USD; }; p is a * a;",
+        "Multiplying money by money",
+    );
+    one(
+        "a is matrix { 1, 2; 3, 4; }; d is determinant of (a * 1 USD);",
+        "`determinant of` works on numbers",
+    );
+    ok("a is matrix { 1, 2; 3, 4; } as approximate; b is a * a; show b;");
+    one(
+        "a is matrix { 1, 2; 3, 4; }; b is a / a;",
+        "You can't divide a matrix of decimal numbers and a matrix of decimal numbers.",
+    );
+    ok("u are 1, 2, 3; v are 4, 5, 6; show dot of u and v, norm of u, cross of u and v;");
+    ok("r1 are 1, 2; r2 are 3, 4; m is matrix from rows r1, r2; show m;");
+}
+
+#[test]
+fn signals() {
+    ok("prices are 100 USD, 102 USD, 101 USD; w are 0.25, 0.5, 0.25;
+        s are convolve prices with w; m are moving average of prices over 2;
+        e are exponential average of prices with weight 10%;
+        d are difference of prices; c are cumulative total of prices;
+        l are lag prices by 1;
+        show total of s, total of m, total of e, total of d, total of c, item 2 of l or else 0 USD;");
+    one(
+        "prices are 100 USD; l are lag prices by 1; show total of l;",
+        "works on numbers, money and percentages, but this is a list of amounts in USD that might be missing",
+    );
+}

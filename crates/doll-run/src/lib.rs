@@ -7,10 +7,14 @@
 //! and `or stop` on a missing value or a failed formula.
 
 pub mod approx;
+mod calculus;
 pub mod dates;
 pub mod decimal;
 pub mod hp;
+mod matrix;
+pub mod num;
 pub mod rng;
+mod signal;
 mod stdlib;
 mod value;
 
@@ -18,8 +22,8 @@ pub use decimal::{ArithError, Dec, Rounding};
 pub use value::{Record, Value, minor_units};
 
 use doll_syntax::ast::{
-    Aggregate, BinaryOp, Block, DatePart, DateUnit, Distribution, Expr, ExprKind, Field, Name,
-    Param, Program, RoundMode, Stmt, StmtKind, TypeKind, UnaryOp,
+    Aggregate, BinaryOp, Block, Bound, DatePart, DateUnit, Distribution, Expr, ExprKind, Field,
+    Name, Param, Program, RoundMode, Stmt, StmtKind, TypeKind, UnaryOp,
 };
 use doll_syntax::{Diagnostic, Span};
 use std::cmp::Ordering;
@@ -241,6 +245,13 @@ fn adapt(l: Value, r: Value, l_lit: bool, r_lit: bool) -> (Value, Value) {
 fn coerce(v: Value, to: &TypeKind) -> Value {
     match (v, to) {
         (Value::Missing, _) => Value::Missing,
+        // A derivative's variable keeps its derivative; only the number kind changes.
+        (Value::Jet(j), TypeKind::Approximate) => Value::Jet(Rc::new(value::Jet {
+            value: coerce(j.value.clone(), to),
+            d1: num::Num::Approx(j.d1.f()),
+            d2: num::Num::Approx(j.d2.f()),
+        })),
+        (v @ Value::Jet(_), _) => v,
         (v, TypeKind::Maybe(inner)) => coerce(v, &inner.kind),
         (Value::Decimal(d), TypeKind::Whole) if d.to_i64().is_some() => {
             Value::Whole(d.to_i64().unwrap_or(0))
@@ -286,6 +297,11 @@ fn fix(v: Value, places: u32, what: &str, span: Span) -> R<Value> {
             Some(f) => Value::Percent(f.div_100()),
             None => return Err(too_many(format!("{}%", d.times_100().to_plain(0)))),
         },
+        Value::Jet(j) => Value::Jet(Rc::new(value::Jet {
+            value: fix(j.value.clone(), places, what, span)?,
+            d1: j.d1,
+            d2: j.d2,
+        })),
         other => other,
     })
 }
@@ -599,6 +615,7 @@ impl<'p> Interp<'p, '_> {
 
     fn whole_of(&self, v: &Value, span: Span, what: &str) -> R<i64> {
         match v {
+            Value::Jet(j) => self.whole_of(&j.value, span, what),
             Value::Whole(n) => Ok(*n),
             Value::Decimal(d) => d.to_i64().ok_or_else(|| {
                 problem(
@@ -641,6 +658,10 @@ impl<'p> Interp<'p, '_> {
                     (UnaryOp::Negate, Value::Approx(x)) => Value::Approx(-x),
                     (UnaryOp::Negate, Value::Money(d, c)) => Value::Money(d.negate(), c),
                     (UnaryOp::Negate, Value::Percent(d)) => Value::Percent(d.negate()),
+                    (UnaryOp::Negate, j @ Value::Jet(_)) => {
+                        let zero = num::like(&j, num::Num::zero());
+                        self.binary(BinaryOp::Subtract, zero, j, true, false, span)?
+                    }
                     _ => return Err(internal(span)),
                 }
             }
@@ -693,7 +714,11 @@ impl<'p> Interp<'p, '_> {
                 places,
             } => {
                 let mode = rounding(*mode);
-                match self.expr(value)? {
+                let v = match self.expr(value)? {
+                    Value::Jet(j) => j.value.clone(),
+                    other => other,
+                };
+                match v {
                     Value::Decimal(d) => Value::Decimal(d.round(*places, mode)),
                     Value::Money(d, c) => Value::Money(d.round(*places, mode), c),
                     // Percentages round in percentage points: 3.456% to 2 decimals is 3.46%.
@@ -711,6 +736,9 @@ impl<'p> Interp<'p, '_> {
             } => {
                 let v = self.expr(value)?;
                 let r = self.expr(rate)?;
+                if matches!(v, Value::Jet(_)) || matches!(r, Value::Jet(_)) {
+                    return Err(not_differentiable("convert", span));
+                }
                 match (v, exact(&r)) {
                     (Value::Money(a, _), Some(rate)) => exact_money(
                         Value::Money(
@@ -724,6 +752,9 @@ impl<'p> Interp<'p, '_> {
             }
             ExprKind::Split { value, parts } => {
                 let v = self.expr(value)?;
+                if matches!(v, Value::Jet(_)) {
+                    return Err(not_differentiable("split", span));
+                }
                 let n = self.count(parts, "split … into")?;
                 self.split(v, n, value.span, parts.span)?
             }
@@ -752,6 +783,14 @@ impl<'p> Interp<'p, '_> {
             }
             ExprKind::ValueOf(inner) => match self.expr(inner)? {
                 Value::Money(d, _) => Value::Decimal(d),
+                Value::Jet(j) => match &j.value {
+                    Value::Money(d, _) => Value::Jet(Rc::new(value::Jet {
+                        value: Value::Decimal(*d),
+                        d1: j.d1,
+                        d2: j.d2,
+                    })),
+                    _ => return Err(internal(span)),
+                },
                 _ => return Err(internal(span)),
             },
             ExprKind::Field { value, field } => match self.expr(value)? {
@@ -815,6 +854,83 @@ impl<'p> Interp<'p, '_> {
                 let s = self.count(seed, "random with seed")?;
                 Value::Random(rng::Rng::new(s))
             }
+            ExprKind::Derivative {
+                second,
+                expr,
+                var,
+                at,
+            } => {
+                let x = self.expr(at)?;
+                let (value, d1, d2) = self.derivative(expr, &[(var, x.clone())], 0, span)?;
+                let d = if *second {
+                    d2.add(d2).map_err(|m| problem(m, span))?
+                } else {
+                    d1
+                };
+                Self::derivative_value(&value, &x, d)
+            }
+            ExprKind::Gradient { expr, vars, at } => {
+                let xs = at.iter().map(|a| self.expr(a)).collect::<R<Vec<_>>>()?;
+                let pairs: Vec<(&Name, Value)> = vars.iter().zip(xs.iter().cloned()).collect();
+                let mut out = Vec::new();
+                for (i, x) in xs.iter().enumerate() {
+                    let (value, d1, _) = self.derivative(expr, &pairs, i, span)?;
+                    out.push(Self::derivative_value(&value, x, d1));
+                }
+                Value::List(Rc::new(out))
+            }
+            ExprKind::Integral {
+                expr,
+                var,
+                from,
+                to,
+                tolerance,
+            } => {
+                let from = match from {
+                    Bound::Value(e) => Some(self.expr(e)?),
+                    Bound::MinusInfinity => None,
+                    Bound::Infinity => {
+                        return Err(problem("The lower limit can't be `infinity`.", span));
+                    }
+                };
+                let to = match to {
+                    Bound::Value(e) => Some(self.expr(e)?),
+                    Bound::Infinity => None,
+                    Bound::MinusInfinity => {
+                        return Err(problem("The upper limit can't be `-infinity`.", span));
+                    }
+                };
+                let tolerance = match tolerance {
+                    Some(t) => Some(num::raw(&self.expr(t)?).ok_or_else(|| internal(span))?),
+                    None => None,
+                };
+                match self.integral(expr, var, from, to, tolerance, span)? {
+                    Ok(v) => v,
+                    Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+                }
+            }
+            ExprKind::Solve {
+                left,
+                right,
+                var,
+                search,
+            } => match self.solve(left, right, var, search, span)? {
+                Ok(v) => v,
+                Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+            },
+            ExprKind::Optimise {
+                maximise,
+                expr,
+                var,
+                low,
+                high,
+            } => match self.optimise(*maximise, expr, var, low, high, span)? {
+                Ok(v) => v,
+                Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+            },
+            ExprKind::Matrix(rows) => self.matrix_literal(rows)?,
+            ExprKind::MatrixOp { op, args } => self.matrix_op(*op, args, span)?,
+            ExprKind::Signal { op, args } => self.signal(*op, args, span)?,
             ExprKind::NextRandom {
                 distribution,
                 generator,
@@ -848,6 +964,11 @@ impl<'p> Interp<'p, '_> {
                 Value::Failed(reason) => {
                     let who = match &value.kind {
                         ExprKind::Call { callee, .. } => format!("`{}`", callee.text),
+                        ExprKind::Integral { .. } => "The integral".into(),
+                        ExprKind::Solve { .. } => "`solve`".into(),
+                        ExprKind::Optimise { maximise: true, .. } => "`maximise`".into(),
+                        ExprKind::Optimise { .. } => "`minimise`".into(),
+                        ExprKind::MatrixOp { op, .. } => format!("`{}`", op.word()),
                         _ => "A formula".into(),
                     };
                     return Err(problem(format!("{who} failed: {reason}"), span));
@@ -885,6 +1006,22 @@ impl<'p> Interp<'p, '_> {
         exprs: &'p [Expr],
         span: Span,
     ) -> R<Result<Value, stdlib::Stop>> {
+        if name != "min" && name != "max" && values.iter().any(|v| matches!(v, Value::Jet(_))) {
+            let name_owned = name.to_string();
+            let mut plain =
+                |me: &mut Self, vals: Vec<Value>| me.library_plain(&name_owned, vals, exprs, span);
+            return self.jet_library(name, values, &mut plain, span);
+        }
+        self.library_plain(name, values, exprs, span)
+    }
+
+    fn library_plain(
+        &mut self,
+        name: &str,
+        values: Vec<Value>,
+        exprs: &'p [Expr],
+        span: Span,
+    ) -> R<Result<Value, stdlib::Stop>> {
         if name == "min" || name == "max" {
             let mut best = values[0].clone();
             let mut best_lit = is_literal(&exprs[0]);
@@ -911,6 +1048,12 @@ impl<'p> Interp<'p, '_> {
             Some((m, b)) => (m, b),
             None => ("", name),
         };
+        if module == "matrix" {
+            return Ok(Ok(match matrix::module_function(base, &values[0], span)? {
+                Ok(v) => v,
+                Err(reason) => Value::Failed(Rc::from(reason.as_str())),
+            }));
+        }
         let result = stdlib::call(module, base, &values);
         Ok(match result {
             Ok(v) => Ok(exact_money(v, span)?),
@@ -989,6 +1132,30 @@ impl<'p> Interp<'p, '_> {
     fn convert_as(&self, v: Value, to: &TypeKind, span: Span) -> R<Value> {
         Ok(match (v, to) {
             (Value::Missing, _) => Value::Missing,
+            (Value::Matrix(m), to) if !matches!(to, TypeKind::Matrix(_)) => {
+                let data = m
+                    .data
+                    .iter()
+                    .map(|e| self.convert_as(e.clone(), to, span))
+                    .collect::<R<Vec<_>>>()?;
+                Value::Matrix(Rc::new(value::Matrix {
+                    rows: m.rows,
+                    cols: m.cols,
+                    data,
+                }))
+            }
+            (Value::Jet(j), to) => {
+                let value = self.convert_as(j.value.clone(), to, span)?;
+                let approx = matches!(value, Value::Approx(_));
+                let k = |n: num::Num| {
+                    if approx { num::Num::Approx(n.f()) } else { n }
+                };
+                Value::Jet(Rc::new(value::Jet {
+                    value,
+                    d1: k(j.d1),
+                    d2: k(j.d2),
+                }))
+            }
             (v, TypeKind::Maybe(inner)) => self.convert_as(v, &inner.kind, span)?,
             (Value::Decimal(d), TypeKind::Whole) => Value::Whole(d.to_i64().ok_or_else(|| {
                 problem(
@@ -1067,6 +1234,9 @@ impl<'p> Interp<'p, '_> {
         if kind == Aggregate::Count {
             return Ok(Value::Whole(items.len() as i64));
         }
+        if kind.needs_stats() && items.iter().any(|v| matches!(v, Value::Jet(_))) {
+            return Err(not_differentiable(&format!("{} of", kind.word()), span));
+        }
         if matches!(
             kind,
             Aggregate::Median
@@ -1131,6 +1301,12 @@ impl<'p> Interp<'p, '_> {
         span: Span,
     ) -> R<Value> {
         use Value::*;
+        if matches!(l, Matrix(_)) || matches!(r, Matrix(_)) {
+            return self.matrix_binary(op, l, r, l_lit, r_lit, span);
+        }
+        if matches!(l, Jet(_)) || matches!(r, Jet(_)) {
+            return self.jet_binary(op, l, r, l_lit, r_lit, span);
+        }
         let err = |e| arith_error(e, span);
         let (l, r) = adapt(l, r, l_lit, r_lit);
         let result = match (l, r) {
@@ -1222,7 +1398,12 @@ impl<'p> Interp<'p, '_> {
 
     fn compare(&self, l: &Value, r: &Value, l_lit: bool, r_lit: bool, span: Span) -> R<Ordering> {
         use Value::*;
-        let (l, r) = adapt(l.clone(), r.clone(), l_lit, r_lit);
+        // A comparison looks at values, not at their derivatives.
+        let strip = |v: &Value| match v {
+            Jet(j) => j.value.clone(),
+            other => other.clone(),
+        };
+        let (l, r) = adapt(strip(l), strip(r), l_lit, r_lit);
         Ok(match (&l, &r) {
             (Decimal(a), Decimal(b)) | (Money(a, _), Money(b, _)) | (Percent(a), Percent(b)) => {
                 a.compare(*b)
@@ -1235,6 +1416,14 @@ impl<'p> Interp<'p, '_> {
             _ => return Err(internal(span)),
         })
     }
+}
+
+fn not_differentiable(what: &str, span: Span) -> Diagnostic {
+    problem(
+        format!("`{what}` can't be part of a calculation that is being differentiated."),
+        span,
+    )
+    .with_help("work out the derivative of a calculation without it")
 }
 
 /// Whether `name` is one of Doll's own functions rather than a formula of the program.

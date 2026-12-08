@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.3)
+# Doll type and run-time rules (version 0.4)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -21,6 +21,7 @@ and `doll build` apply them once a program parses. The design behind them is in
 | `T or missing` | `missing as money`, `largest of sales` | A value that might be missing (§12) |
 | `date` | `2026-12-03` | §15 |
 | `random` | `random with seed 42` | A random number generator, from module `random` |
+| `matrix of T` | `matrix { 2, 1; 1, 3; }` | Every element has kind `T`, a number kind or money in one currency (§19) |
 
 ## 2. Written numbers adapt
 
@@ -252,7 +253,53 @@ These rules are checked when a program is loaded, before the kinds.
   domain. `irr`, `xirr`, `bond_yield` and `implied_volatility` can fail, so they need them.
 - `x ^ y` with a fraction in `y` is worked out exactly (34 digits), like `power(x, y)`.
 
-## 19. Running (`doll run` and `doll build`)
+## 19. Calculus, solving and matrices
+
+**Calculus.** In `derivative of E by x at v`, `x` is a new name with the kind of `v`.
+
+| Phrase | Kind | Can fail |
+|---|---|---|
+| `derivative of E by x at v`, `second derivative of …` | `E`'s kind divided by `x`'s, once or twice | No |
+| `gradient of E by x, y at a, b` | a list of the partial derivatives, which must share a kind | No |
+| `integral of E by x from a to b` | `E`'s kind multiplied by `x`'s | Yes |
+| `solve E1 == E2 by x between a and b` / `starting at v` | `x`'s kind | Yes |
+| `minimise E by x between a and b`, `maximise …` | `x`'s kind: where `E` is smallest or largest | Yes |
+
+Units divide and multiply as in calculations: the derivative of money by a percentage is
+money, of money by money a plain number, of a percentage by a number a percentage. A
+derivative of a plain number by money, and an integral of money over money, are problems.
+A written number as one limit takes the other limit's kind.
+
+**Matrices.**
+
+| Operation | Kinds |
+|---|---|
+| `matrix { … }` | every row the same length; elements unify as list items do |
+| `a + b`, `a - b` | the same size; element kinds add |
+| `a * b` | columns of `a` equal rows of `b`; element kinds multiply |
+| `a * v` (`v` a list) | a list |
+| `a * k`, `k * a`, `a / k` | element by element |
+| `determinant of m` | a number; numbers only |
+| `inverse of m`, `solve m with v` | can fail (a singular matrix) |
+| `transpose of m`, `row i of m`, `column j of m`, `item r, c of m`, `rows of m`, `columns of m` | |
+| `dot of u and v`, `norm of v`, `cross of u and v` | lists; `cross` needs 3 items |
+| `elementwise product of a and b`, `elementwise quotient of a and b` | two matrices or two lists of one size |
+
+Sizes are checked when the program runs, and a mismatch names both sizes.
+
+**Signals** (module `signal`): all work on lists of numbers, money or percentages.
+
+| Phrase | Gives |
+|---|---|
+| `convolve a with b` | the full convolution, `count of a + count of b − 1` items, in the kind of item × item |
+| `… keeping size` | the centred part, as long as `a` |
+| `correlate a with b` | the cross-correlation (convolution with `b` reversed) |
+| `moving average of x over n` | one average per full window: `count of x − n + 1` items |
+| `exponential average of x with weight w` | s₁ = x₁, sₜ = w·xₜ + (1 − w)·sₜ₋₁; `w` above 0 and at most 1 |
+| `difference of x`, `cumulative total of x` | changes (one fewer item) and running totals |
+| `lag x by n` | `x` shifted by `n`; the first `n` items are `missing` |
+
+## 20. Running (`doll run` and `doll build`)
 
 The interpreter (`crates/doll-run`) runs programs that passed the checks above. A program
 made by `doll build` uses the same interpreter, so it always gives the same results.

@@ -1,6 +1,6 @@
-# Doll grammar: version 0.3
+# Doll grammar: version 0.4
 
-This document defines exactly which programs version 0.3 accepts. It is the reference for
+This document defines exactly which programs version 0.4 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -185,6 +185,7 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 - `formula`, `record`, `choice`, `test` and `use` may only appear at the top level of a file, not inside a block.
 - `answer` and `fail` may only appear inside a formula; `expect` only inside a test.
 - `shared` goes before a formula, record, choice, or a value named with `is` or `are`.
+- A statement whose last token is `}`, such as `a is matrix { 2, 1; 1, 3; }`, needs no `;`.
 - The `NUMBER` in `with N decimals` is a whole number from 0 to 30.
 - In `check`, the `otherwise` arm must come last.
 - A `list_binding` with a single expression is valid when that expression produces a
@@ -196,6 +197,7 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 type      = base_type [ "or" "missing" ] ;
 base_type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" | "yes_no"
           | "date" | "random"
+          | "matrix" [ "of" base_type ]
           | "list" "of" base_type
           | NAME [ "." NAME ] ;
 ```
@@ -286,7 +288,42 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "days" "between" sum "and" sum
        | "is" "business" "day" primary
        | "random" "with" "seed" primary
-       | "next" ( "normal" | "uniform" ) "from" NAME ;
+       | "next" ( "normal" | "uniform" ) "from" NAME
+       | calculus | matrix_phrase | signal ;
+
+calculus = [ "second" ] "derivative" "of" sum "by" NAME "at" sum
+         | "gradient" "of" sum "by" NAME { "," NAME } "at" sum { "," sum }
+         | "integral" "of" sum "by" NAME "from" limit "to" limit [ "with" "tolerance" primary ]
+         | "solve" sum "==" sum "by" NAME ( "between" sum "and" sum | "starting" "at" sum )
+         | ( "minimise" | "maximise" ) sum "by" NAME "between" sum "and" sum ;
+limit    = sum | "infinity" | "-" "infinity" ;
+
+matrix_phrase = "matrix" "{" row { row } "}"
+              | "matrix" "from" "rows" sum { "," sum }
+              | "identity" primary | "zeros" primary "by" primary
+              | ( "rows" | "columns" | "transpose" | "determinant" | "inverse" | "norm" ) "of" primary
+              | ( "row" | "column" ) sum "of" primary
+              | "item" sum "," sum "of" primary
+              | "solve" sum "with" sum
+              | ( "dot" | "cross" ) "of" sum "and" sum
+              | "elementwise" ( "product" | "quotient" ) "of" sum "and" sum
+              | ( "covariance" | "correlation" ) "matrix" "of" primary ;
+row           = expr { "," expr } ";" ;
+
+signal = ( "convolve" | "correlate" ) sum "with" sum [ "keeping" "size" ]
+       | "moving" "average" "of" sum "over" primary
+       | "exponential" "average" "of" sum "with" "weight" primary
+       | ( "difference" | "cumulative" "total" ) "of" primary
+       | "lag" sum "by" primary ;
+```
+
+- The variable after `by` is a new name, used only inside the phrase's calculation.
+- In `solve a with v`, `convolve a with b`, and `exponential average of x with weight w`,
+  `name with` doesn't make a record.
+- The operands of these phrases extend as far as a calculation can; write brackets to
+  end one sooner, such as `(derivative of x ^ 2 by x at 3) + 1`.
+
+```
 
 mode      = "half" "up" | "up" | "down" ;
 aggregate = "total" | "average" | "largest" | "smallest" | "count" | "median"
@@ -320,7 +357,6 @@ These forms are reserved and the parser reports "not available until version X":
 
 | Form | Version |
 |---|---|
-| `derivative of`, `integral of`, `solve`, `matrix` | 0.4 |
 | `realtime` | 0.6 |
 
 ---

@@ -48,6 +48,7 @@ pub fn parse_at(source: &str, base: usize) -> Parsed {
         test_depth: 0,
         nesting: 0,
         item_index: 0,
+        no_record: 0,
     };
     let program = p.program();
     p.diagnostics.sort_by_key(|d| d.span.start);
@@ -79,6 +80,9 @@ struct Parser<'a> {
     nesting: usize,
     /// Above zero while parsing the index of `item … of`, where `name of` ends the index.
     item_index: usize,
+    /// Above zero where `name with …` belongs to a phrase, as in `convolve a with b`,
+    /// rather than making a record.
+    no_record: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -226,6 +230,8 @@ impl<'a> Parser<'a> {
     fn expect_semicolon(&mut self) {
         if *self.kind() == T::Semicolon {
             self.advance();
+        } else if self.pos > 0 && self.tokens[self.pos - 1].kind == T::RBrace {
+            // A statement that ends with `}`, such as `a is matrix { … }`, needs no `;`.
         } else {
             let at = self.prev_end();
             self.report(
@@ -1038,6 +1044,24 @@ impl<'a> Parser<'a> {
             (T::Name, "yes_no") => TypeKind::YesNo,
             (T::Name, "date") => TypeKind::Date,
             (T::Name, "random") => TypeKind::Random,
+            (T::Name, "matrix") => {
+                self.advance();
+                let inner = if self.at_kw(K::Of) {
+                    self.advance();
+                    self.base_type()?
+                } else {
+                    Type {
+                        kind: TypeKind::Decimal,
+                        decimals: None,
+                        span: t.span,
+                    }
+                };
+                return Ok(Type {
+                    kind: TypeKind::Matrix(Box::new(inner)),
+                    decimals: None,
+                    span: self.span_from(start),
+                });
+            }
             (T::Name, "list") => {
                 self.advance();
                 self.expect_kw(K::Of, Some("write `list of money`."))?;
@@ -1479,6 +1503,9 @@ impl<'a> Parser<'a> {
     /// such as `total of sales` or `item 2 of payments`.
     fn name_primary(&mut self, t: &Token) -> PResult<ExprKind> {
         let word = self.text(t);
+        if let Some(kind) = self.maths_phrase(word)? {
+            return Ok(kind);
+        }
 
         // `standard deviation of sales`
         if word == "standard"
@@ -1550,12 +1577,6 @@ impl<'a> Parser<'a> {
                 let inner = self.primary()?;
                 return Ok(ExprKind::ValueOf(Box::new(inner)));
             }
-            if matches!(
-                word,
-                "derivative" | "gradient" | "integral" | "transpose" | "determinant" | "inverse"
-            ) {
-                return Err(self.not_yet(t.span, &format!("`{word} of`"), "0.4"));
-            }
             let part = match word {
                 "year" => Some(DatePart::Year),
                 "month" => Some(DatePart::Month),
@@ -1574,7 +1595,7 @@ impl<'a> Parser<'a> {
                 });
             }
             if word != "item" && self.item_index == 0 {
-                let help = "the phrases are `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `item … of`, `value of` and `year of`, `month of`, `day of`.";
+                let help = "the phrases include `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `item … of`, `value of`, `year of` and `transpose of`.";
                 return Err(self.error(
                     t.span,
                     format!("`{word} of …` isn't something Doll knows."),
@@ -1583,22 +1604,34 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if word == "second" && self.nth_is_word(1, "derivative") {
-            return Err(self.not_yet(t.span, "`second derivative of`", "0.4"));
-        }
-        if word == "matrix" && *self.nth_kind(1) == T::LBrace {
-            return Err(self.not_yet(t.span, "`matrix`", "0.4"));
-        }
-        if matches!(word, "solve" | "minimise" | "maximise") && starts_value(self.nth_kind(1)) {
-            return Err(self.not_yet(t.span, &format!("`{word}`"), "0.4"));
-        }
-
         if word == "item" && matches!(self.nth_kind(1), T::Number(_) | T::Name | T::LParen) {
             self.advance();
             self.item_index += 1;
             let index = self.sum();
             self.item_index -= 1;
             let index = index?;
+            // `item r, c of m`: a second index, if `of` follows it.
+            if *self.kind() == T::Comma {
+                let saved = (self.pos, self.diagnostics.len());
+                self.advance();
+                self.item_index += 1;
+                let column = self.sum();
+                self.item_index -= 1;
+                match column {
+                    Ok(column) if self.at_kw(K::Of) => {
+                        self.advance();
+                        let m = self.primary()?;
+                        return Ok(ExprKind::MatrixOp {
+                            op: MatrixOp::Element,
+                            args: vec![index, column, m],
+                        });
+                    }
+                    _ => {
+                        self.pos = saved.0;
+                        self.diagnostics.truncate(saved.1);
+                    }
+                }
+            }
             self.expect_kw(K::Of, Some("write `item 1 of payments`."))?;
             let list = self.primary()?;
             return Ok(ExprKind::Item {
@@ -1653,7 +1686,7 @@ impl<'a> Parser<'a> {
         }
 
         // `Account with id "A-1", balance 10 USD`: `with` followed by a field name.
-        if self.at_word("with") && *self.nth_kind(1) == T::Name {
+        if self.no_record == 0 && self.at_word("with") && *self.nth_kind(1) == T::Name {
             self.advance();
             let mut fields = Vec::new();
             loop {
@@ -1677,6 +1710,402 @@ impl<'a> Parser<'a> {
         }
 
         Ok(ExprKind::Name(name.text))
+    }
+
+    /// Parses an operand of a phrase where `name with …` doesn't make a record.
+    fn phrase_operand(&mut self) -> PResult<Expr> {
+        self.no_record += 1;
+        let e = self.sum();
+        self.no_record -= 1;
+        e
+    }
+
+    /// `by x`
+    fn by_name(&mut self, help: &str) -> PResult<Name> {
+        self.expect_word("by", Some(help))?;
+        self.expect_name("the name of the variable after `by`")
+    }
+
+    fn bound(&mut self) -> PResult<Bound> {
+        if self.at_word("infinity") {
+            self.advance();
+            return Ok(Bound::Infinity);
+        }
+        if *self.kind() == T::Minus && self.nth_is_word(1, "infinity") {
+            self.advance();
+            self.advance();
+            return Ok(Bound::MinusInfinity);
+        }
+        Ok(Bound::Value(Box::new(self.sum()?)))
+    }
+
+    /// The phrases of calculus, solving, matrices and signals. `None` if `word` doesn't
+    /// start one here.
+    fn maths_phrase(&mut self, word: &str) -> PResult<Option<ExprKind>> {
+        let of_next = *self.nth_kind(1) == T::Keyword(K::Of);
+        let value_next = starts_value(self.nth_kind(1));
+        let one = |op: MatrixOp, args: Vec<Expr>| Ok(Some(ExprKind::MatrixOp { op, args }));
+
+        // derivative of E by x at v; second derivative of …
+        let second = word == "second"
+            && self.nth_is_word(1, "derivative")
+            && *self.nth_kind(2) == T::Keyword(K::Of);
+        if (word == "derivative" && of_next) || second {
+            let help = "write `derivative of x ^ 2 by x at 3`.";
+            if second {
+                self.advance();
+            }
+            self.advance();
+            self.advance();
+            let expr = self.sum()?;
+            let var = self.by_name(help)?;
+            self.expect_word("at", Some(help))?;
+            let at = self.sum()?;
+            return Ok(Some(ExprKind::Derivative {
+                second,
+                expr: Box::new(expr),
+                var,
+                at: Box::new(at),
+            }));
+        }
+        if word == "gradient" && of_next {
+            let help = "write `gradient of f(a, b) by a, b at 1, 2`.";
+            self.advance();
+            self.advance();
+            let expr = self.sum()?;
+            self.expect_word("by", Some(help))?;
+            let mut vars = vec![self.expect_name("a variable")?];
+            while *self.kind() == T::Comma {
+                self.advance();
+                vars.push(self.expect_name("a variable")?);
+            }
+            self.expect_word("at", Some(help))?;
+            let mut at = vec![self.sum()?];
+            while *self.kind() == T::Comma {
+                self.advance();
+                at.push(self.sum()?);
+            }
+            return Ok(Some(ExprKind::Gradient {
+                expr: Box::new(expr),
+                vars,
+                at,
+            }));
+        }
+        if word == "integral" && of_next {
+            let help = "write `integral of x ^ 2 by x from 0 to 3`.";
+            self.advance();
+            self.advance();
+            let expr = self.sum()?;
+            let var = self.by_name(help)?;
+            self.expect_word("from", Some(help))?;
+            let from = self.bound()?;
+            self.expect_word("to", Some(help))?;
+            let to = self.bound()?;
+            let tolerance = if self.at_word("with") && self.nth_is_word(1, "tolerance") {
+                self.advance();
+                self.advance();
+                Some(Box::new(self.primary()?))
+            } else {
+                None
+            };
+            return Ok(Some(ExprKind::Integral {
+                expr: Box::new(expr),
+                var,
+                from,
+                to,
+                tolerance,
+            }));
+        }
+        if word == "solve" && value_next {
+            let help =
+                "write `solve x ^ 2 == 2 by x between 0 and 2`, or `solve m with v` for a matrix.";
+            self.advance();
+            let left = self.phrase_operand()?;
+            if self.at_word("with") {
+                self.advance();
+                let v = self.sum()?;
+                return one(MatrixOp::LinearSolve, vec![left, v]);
+            }
+            self.expect(T::EqualEqual, "`==`", Some(help))?;
+            let right = self.sum()?;
+            let var = self.by_name(help)?;
+            let search = if self.at_word("between") {
+                self.advance();
+                let low = self.sum()?;
+                self.expect_kw(K::And, Some(help))?;
+                let high = self.sum()?;
+                Search::Between(Box::new(low), Box::new(high))
+            } else if self.at_word("starting") {
+                self.advance();
+                self.expect_word("at", Some(help))?;
+                Search::StartingAt(Box::new(self.sum()?))
+            } else {
+                let found = self.describe_current();
+                return Err(self.error_here(
+                    format!("Doll expected `between` or `starting at` here, but found {found}."),
+                    Some(help),
+                ));
+            };
+            return Ok(Some(ExprKind::Solve {
+                left: Box::new(left),
+                right: Box::new(right),
+                var,
+                search,
+            }));
+        }
+        if matches!(word, "minimise" | "maximise" | "minimize" | "maximize") && value_next {
+            let maximise = word.starts_with("max");
+            let help = "write `minimise (x - 1) ^ 2 by x between 0 and 3`.";
+            self.advance();
+            let expr = self.sum()?;
+            let var = self.by_name(help)?;
+            self.expect_word("between", Some(help))?;
+            let low = self.sum()?;
+            self.expect_kw(K::And, Some(help))?;
+            let high = self.sum()?;
+            return Ok(Some(ExprKind::Optimise {
+                maximise,
+                expr: Box::new(expr),
+                var,
+                low: Box::new(low),
+                high: Box::new(high),
+            }));
+        }
+
+        // matrix { 2, 1; 1, 3; }
+        if word == "matrix" && *self.nth_kind(1) == T::LBrace {
+            let open = self.advance().span;
+            self.advance();
+            let mut rows = Vec::new();
+            while *self.kind() != T::RBrace {
+                if *self.kind() == T::Eof {
+                    return Err(self.error(open, "This `matrix {` is never closed.", None));
+                }
+                let mut row = vec![self.expr()?];
+                while *self.kind() == T::Comma {
+                    self.advance();
+                    row.push(self.expr()?);
+                }
+                self.expect(
+                    T::Semicolon,
+                    "`;` at the end of the row",
+                    Some("inside `matrix { }`, separate items with `,` and end each row with `;`."),
+                )?;
+                rows.push(row);
+            }
+            self.advance();
+            if rows.is_empty() {
+                return Err(self.error(open, "A matrix needs at least one row.", None));
+            }
+            return Ok(Some(ExprKind::Matrix(rows)));
+        }
+        // matrix from rows r1, r2
+        if word == "matrix" && self.nth_is_word(1, "from") && self.nth_is_word(2, "rows") {
+            self.advance();
+            self.advance();
+            self.advance();
+            let mut rows = vec![self.sum()?];
+            while *self.kind() == T::Comma {
+                self.advance();
+                rows.push(self.sum()?);
+            }
+            return one(MatrixOp::FromRows, rows);
+        }
+        if word == "identity" && value_next {
+            self.advance();
+            let n = self.primary()?;
+            return one(MatrixOp::Identity, vec![n]);
+        }
+        if word == "zeros" && value_next {
+            let help = "write `zeros 2 by 3`.";
+            self.advance();
+            let r = self.primary()?;
+            self.expect_word("by", Some(help))?;
+            let c = self.primary()?;
+            return one(MatrixOp::Zeros, vec![r, c]);
+        }
+        if of_next && self.item_index == 0 {
+            let op = match word {
+                "rows" => Some(MatrixOp::Rows),
+                "columns" => Some(MatrixOp::Columns),
+                "transpose" => Some(MatrixOp::Transpose),
+                "determinant" => Some(MatrixOp::Determinant),
+                "inverse" => Some(MatrixOp::Inverse),
+                "norm" => Some(MatrixOp::Norm),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.advance();
+                self.advance();
+                let m = self.primary()?;
+                return one(op, vec![m]);
+            }
+            let pair = match word {
+                "dot" => Some(MatrixOp::Dot),
+                "cross" => Some(MatrixOp::Cross),
+                _ => None,
+            };
+            if let Some(op) = pair {
+                self.advance();
+                self.advance();
+                let a = self.sum()?;
+                self.expect_kw(K::And, Some("write `dot of u and v`."))?;
+                let b = self.sum()?;
+                return one(op, vec![a, b]);
+            }
+            if word == "difference" {
+                self.advance();
+                self.advance();
+                let x = self.primary()?;
+                return Ok(Some(ExprKind::Signal {
+                    op: SignalOp::Difference,
+                    args: vec![x],
+                }));
+            }
+        }
+        // elementwise product of a and b
+        if word == "elementwise"
+            && (self.nth_is_word(1, "product") || self.nth_is_word(1, "quotient"))
+            && *self.nth_kind(2) == T::Keyword(K::Of)
+        {
+            let op = if self.nth_is_word(1, "product") {
+                MatrixOp::ElementwiseProduct
+            } else {
+                MatrixOp::ElementwiseQuotient
+            };
+            self.advance();
+            self.advance();
+            self.advance();
+            let a = self.sum()?;
+            self.expect_kw(K::And, Some("write `elementwise product of a and b`."))?;
+            let b = self.sum()?;
+            return one(op, vec![a, b]);
+        }
+        // covariance matrix of m
+        if (word == "covariance" || word == "correlation")
+            && self.nth_is_word(1, "matrix")
+            && *self.nth_kind(2) == T::Keyword(K::Of)
+        {
+            let op = if word == "covariance" {
+                MatrixOp::CovarianceMatrix
+            } else {
+                MatrixOp::CorrelationMatrix
+            };
+            self.advance();
+            self.advance();
+            self.advance();
+            let m = self.primary()?;
+            return one(op, vec![m]);
+        }
+        // row 2 of m, column 1 of m
+        if (word == "row" || word == "column")
+            && matches!(self.nth_kind(1), T::Number(_) | T::Name | T::LParen)
+            && self.of_follows_index()
+        {
+            let op = if word == "row" {
+                MatrixOp::Row
+            } else {
+                MatrixOp::Column
+            };
+            self.advance();
+            self.item_index += 1;
+            let i = self.sum();
+            self.item_index -= 1;
+            let i = i?;
+            self.expect_kw(K::Of, None)?;
+            let m = self.primary()?;
+            return one(op, vec![i, m]);
+        }
+
+        // signal phrases
+        let signal = |op: SignalOp, args: Vec<Expr>| Ok(Some(ExprKind::Signal { op, args }));
+        if (word == "convolve" || word == "correlate") && value_next {
+            let help = "write `convolve prices with weights`.";
+            self.advance();
+            let a = self.phrase_operand()?;
+            self.expect_word("with", Some(help))?;
+            let b = self.phrase_operand()?;
+            if word == "convolve" && self.at_word("keeping") && self.nth_is_word(1, "size") {
+                self.advance();
+                self.advance();
+                return signal(SignalOp::ConvolveSame, vec![a, b]);
+            }
+            let op = if word == "convolve" {
+                SignalOp::Convolve
+            } else {
+                SignalOp::Correlate
+            };
+            return signal(op, vec![a, b]);
+        }
+        if (word == "moving" || word == "exponential")
+            && self.nth_is_word(1, "average")
+            && *self.nth_kind(2) == T::Keyword(K::Of)
+        {
+            self.advance();
+            self.advance();
+            self.advance();
+            let x = self.phrase_operand()?;
+            if word == "moving" {
+                self.expect_word("over", Some("write `moving average of prices over 20`."))?;
+                let n = self.primary()?;
+                return signal(SignalOp::MovingAverage, vec![x, n]);
+            }
+            let help = "write `exponential average of prices with weight 10%`.";
+            self.expect_word("with", Some(help))?;
+            self.expect_word("weight", Some(help))?;
+            let w = self.primary()?;
+            return signal(SignalOp::ExponentialAverage, vec![x, w]);
+        }
+        if word == "cumulative"
+            && self.nth_is_word(1, "total")
+            && *self.nth_kind(2) == T::Keyword(K::Of)
+        {
+            self.advance();
+            self.advance();
+            self.advance();
+            let x = self.primary()?;
+            return signal(SignalOp::CumulativeTotal, vec![x]);
+        }
+        if word == "lag" && value_next && self.lag_follows() {
+            self.advance();
+            let x = self.phrase_operand()?;
+            self.expect_word("by", Some("write `lag prices by 1`."))?;
+            let n = self.primary()?;
+            return signal(SignalOp::Lag, vec![x, n]);
+        }
+        Ok(None)
+    }
+
+    /// Whether `of` comes after the index that starts at the next token, as in
+    /// `row 2 of m` (and not `row * 2`).
+    fn of_follows_index(&self) -> bool {
+        let mut depth = 0usize;
+        for i in self.pos + 1..self.tokens.len() {
+            match &self.tokens[i].kind {
+                T::LParen => depth += 1,
+                T::RParen => depth = depth.saturating_sub(1),
+                T::Keyword(K::Of) if depth == 0 => return true,
+                T::Semicolon | T::LBrace | T::RBrace | T::Comma | T::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether `by` follows the next value, as in `lag prices by 1`.
+    fn lag_follows(&self) -> bool {
+        let mut depth = 0usize;
+        for i in self.pos + 1..self.tokens.len() {
+            let t = &self.tokens[i];
+            match &t.kind {
+                T::LParen => depth += 1,
+                T::RParen => depth = depth.saturating_sub(1),
+                T::Name if depth == 0 && self.text(t) == "by" => return true,
+                T::Semicolon | T::LBrace | T::RBrace | T::Comma | T::Eof => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn round_phrase(&mut self) -> PResult<ExprKind> {
@@ -2183,18 +2612,6 @@ mod tests {
 
     #[test]
     fn later_features_say_when_they_arrive() {
-        assert_eq!(
-            problems("s is derivative of x ^ 2 by x at 1;"),
-            vec!["`derivative of` isn't available yet: it arrives in Doll 0.4."]
-        );
-        assert_eq!(
-            problems("r is solve npv(r, flows) == 0 USD by r between -99% and 100% or stop;"),
-            vec!["`solve` isn't available yet: it arrives in Doll 0.4."]
-        );
-        assert_eq!(
-            problems("d is determinant of a;"),
-            vec!["`determinant of` isn't available yet: it arrives in Doll 0.4."]
-        );
         // `solve` is still an ordinary name elsewhere.
         assert!(problems("solve is 5; x is solve + 1;").is_empty());
     }
@@ -2320,5 +2737,113 @@ mod tests {
         assert_eq!(parsed.diagnostics[0].span.start, 108);
         let parsed = parse_at("x is 1;", 100);
         assert_eq!(parsed.program.statements[0].span, Span::new(100, 107));
+    }
+
+    #[test]
+    fn calculus_and_solving() {
+        assert_eq!(
+            expr("derivative of x ^ 3 + 2 * x by x at 2"),
+            "(d (+ (^ x 3) (* 2 x)) x 2)"
+        );
+        assert_eq!(
+            expr("second derivative of f(s) by s at 100 USD"),
+            "(d2 (call f s) s 100 USD)"
+        );
+        assert_eq!(
+            expr("gradient of risk(a, b) by a, b at 0.4, 0.6"),
+            "(gradient (call risk a b) [a b] [0.4 0.6])"
+        );
+        assert_eq!(
+            expr("integral of x ^ 2 by x from 0 to 3 or stop"),
+            "(or-stop (integral (^ x 2) x 0 3))"
+        );
+        assert_eq!(
+            expr("integral of exp(-x) by x from 0 to infinity with tolerance 0.001"),
+            "(integral (call exp (- x)) x 0 inf tol 0.001)"
+        );
+        assert_eq!(
+            expr("integral of f(x) by x from -infinity to infinity"),
+            "(integral (call f x) x -inf inf)"
+        );
+        assert_eq!(
+            expr("solve x ^ 2 == 2 by x starting at 1 or else 0"),
+            "(or-else (solve (^ x 2) 2 x from 1) 0)"
+        );
+        assert_eq!(
+            expr("solve npv(r, flows) == 0 USD by r between -99% and 100%"),
+            "(solve (call npv r flows) 0 USD r between (- 99%) 100%)"
+        );
+        assert_eq!(
+            expr("minimise (x - 1) ^ 2 by x between 0 and 3"),
+            "(min (^ (- x 1) 2) x 0 3)"
+        );
+    }
+
+    #[test]
+    fn matrices() {
+        assert_eq!(expr("matrix { 2, 1; 1, 3; }"), "(matrix 2 1 ; 1 3)");
+        assert_eq!(
+            expr("matrix { 1.0, 0.6; 0.6, 1.0; } as approximate"),
+            "(as (matrix 1.0 0.6 ; 0.6 1.0) approximate)"
+        );
+        assert_eq!(expr("a * a"), "(* a a)");
+        assert_eq!(expr("transpose of a"), "(transpose of a)");
+        assert_eq!(expr("determinant of a + 1"), "(+ (determinant of a) 1)");
+        assert_eq!(
+            expr("solve a with v or stop"),
+            "(or-stop (solve … with a v))"
+        );
+        assert_eq!(expr("item 2, 1 of a"), "(item … of 2 1 a)");
+        assert_eq!(expr("item 2 of xs"), "(item 2 xs)");
+        assert_eq!(expr("identity 3"), "(identity 3)");
+        assert_eq!(expr("zeros 2 by 3"), "(zeros 2 3)");
+        assert_eq!(expr("matrix from rows r1, r2"), "(matrix from rows r1 r2)");
+        assert_eq!(expr("row 2 of m"), "(row … of 2 m)");
+        assert_eq!(expr("column j + 1 of m"), "(column … of (+ j 1) m)");
+        assert_eq!(expr("dot of u and v"), "(dot of u v)");
+        assert_eq!(
+            expr("elementwise product of a and b"),
+            "(elementwise product of a b)"
+        );
+        assert_eq!(expr("covariance matrix of m"), "(covariance matrix of m)");
+        assert_eq!(expr("row * 2"), "(* row 2)");
+        let p = ok("record R { m as matrix; n as matrix of approximate; }");
+        match &p.statements[0].kind {
+            StmtKind::Record { fields, .. } => {
+                assert_eq!(fields[0].ty.to_text(), "matrix of decimal");
+                assert_eq!(fields[1].ty.to_text(), "matrix of approximate");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            problems("m is matrix { 1, 2 };"),
+            vec!["Doll expected `;` at the end of the row here, but found `}`."]
+        );
+    }
+
+    #[test]
+    fn signal_phrases() {
+        assert_eq!(
+            expr("convolve prices with weights"),
+            "(convolve prices weights)"
+        );
+        assert_eq!(
+            expr("convolve prices with weights keeping size"),
+            "(convolve same prices weights)"
+        );
+        assert_eq!(expr("correlate a with b"), "(correlate a b)");
+        assert_eq!(
+            expr("moving average of prices over 20"),
+            "(moving average of prices 20)"
+        );
+        assert_eq!(
+            expr("exponential average of prices with weight 10%"),
+            "(exponential average of prices 10%)"
+        );
+        assert_eq!(expr("difference of xs"), "(difference of xs)");
+        assert_eq!(expr("cumulative total of xs"), "(cumulative total of xs)");
+        assert_eq!(expr("lag prices by 1"), "(lag prices 1)");
+        // Records are still made with `with` elsewhere.
+        assert_eq!(expr("P with x 1"), "(new P (x 1))");
     }
 }

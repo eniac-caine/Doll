@@ -6,6 +6,7 @@
 //! EUR. The rules are in `docs/types.md`.
 
 mod library;
+mod maths;
 mod ty;
 
 pub use ty::{Currency, Ty};
@@ -32,6 +33,7 @@ const KIND_WORDS: &[&str] = &[
     "list",
     "date",
     "random",
+    "matrix",
 ];
 
 /// Checks a parsed program and returns its problems, sorted by position.
@@ -474,6 +476,7 @@ impl<'p> Checker<'p> {
             TypeKind::Text => Ty::Text,
             TypeKind::YesNo => Ty::YesNo,
             TypeKind::Date => Ty::Date,
+            TypeKind::Matrix(inner) => Ty::Matrix(Box::new(self.resolve(inner, currency))),
             TypeKind::Random => Ty::Random,
             TypeKind::List(inner) => Ty::List(Box::new(self.resolve(inner, currency))),
             TypeKind::Maybe(inner) => match self.resolve(inner, currency) {
@@ -1820,6 +1823,14 @@ impl<'p> Checker<'p> {
                 self.field(v, field, value.span)
             }
             ExprKind::Construct { record, fields } => self.construct(record, fields, e.span),
+            ExprKind::Derivative { .. }
+            | ExprKind::Gradient { .. }
+            | ExprKind::Integral { .. }
+            | ExprKind::Solve { .. }
+            | ExprKind::Optimise { .. }
+            | ExprKind::Matrix(_)
+            | ExprKind::MatrixOp { .. }
+            | ExprKind::Signal { .. } => self.maths_expr(e),
             ExprKind::Date { .. } => Val::of(Ty::Date),
             ExprKind::DateShift {
                 amount, unit, date, ..
@@ -2211,6 +2222,16 @@ impl<'p> Checker<'p> {
     }
 
     fn convert_as(&mut self, v: Val, vspan: Span, to: Ty, span: Span) -> Val {
+        // `matrix { … } as approximate` converts every element.
+        if let Ty::Matrix(elem) = &v.ty
+            && !matches!(to, Ty::Matrix(_))
+        {
+            let inner = self.convert_as(Val::of((**elem).clone()), vspan, to, span);
+            return match inner.ty {
+                Ty::Unknown => Val::unknown(),
+                t => Val::of(Ty::Matrix(Box::new(t))),
+            };
+        }
         let shown = self.text(vspan);
         let target = match &to {
             Ty::Maybe(t) => (**t).clone(),
@@ -2319,6 +2340,9 @@ impl<'p> Checker<'p> {
         let (r, rs) = right;
         if l.ty == Ty::Unknown || r.ty == Ty::Unknown {
             return Val::unknown();
+        }
+        if matches!(l.ty, Ty::Matrix(_)) || matches!(r.ty, Ty::Matrix(_)) {
+            return self.matrix_arith(op, (&l, ls), (&r, rs), span);
         }
         let verb = match op {
             BinaryOp::Add => "add",

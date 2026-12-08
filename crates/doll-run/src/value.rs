@@ -22,10 +22,37 @@ pub enum Value {
     /// Days since 1970-01-01.
     Date(i64),
     Random(crate::rng::Rng),
+    Matrix(Rc<Matrix>),
+    /// A number with its first derivative and half its second derivative, while
+    /// `derivative of` works out a calculation.
+    Jet(Rc<Jet>),
     Missing,
     /// The reason a formula gave with `fail`. It never outlives the `or else` or
     /// `or stop` that handles it.
     Failed(Rc<str>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Matrix {
+    pub rows: usize,
+    pub cols: usize,
+    /// Row by row.
+    pub data: Vec<Value>,
+}
+
+impl Matrix {
+    pub fn at(&self, r: usize, c: usize) -> &Value {
+        &self.data[r * self.cols + c]
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Jet {
+    pub value: Value,
+    /// d value / dx
+    pub d1: crate::num::Num,
+    /// (d² value / dx²) / 2
+    pub d2: crate::num::Num,
 }
 
 #[derive(Debug)]
@@ -94,6 +121,20 @@ impl fmt::Display for Value {
             Value::Choice(option) => write!(f, "{}", doll_syntax::display_name(option)),
             Value::Date(d) => write!(f, "{}", crate::dates::format(*d)),
             Value::Random(_) => write!(f, "a random generator"),
+            Value::Matrix(m) => {
+                write!(f, "matrix {{ ")?;
+                for r in 0..m.rows {
+                    for c in 0..m.cols {
+                        if c > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{}", m.at(r, c))?;
+                    }
+                    write!(f, "; ")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Jet(j) => write!(f, "{}", j.value),
             Value::Missing => write!(f, "missing"),
             Value::Failed(reason) => write!(f, "failed: {reason}"),
         }

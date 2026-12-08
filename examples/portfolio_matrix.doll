@@ -1,0 +1,34 @@
+// portfolio_matrix.doll: matrices, decompositions and signals.
+
+use matrix;
+use stats;
+use signal;
+
+// Daily returns of three assets (rows are days, columns are assets).
+returns is matrix {
+    0.010, 0.004, -0.002;
+    -0.006, 0.002, 0.003;
+    0.004, -0.001, 0.001;
+    0.008, 0.003, -0.004;
+}
+
+cov is covariance matrix of returns;
+show "Correlation:", correlation matrix of returns;
+
+weights are 0.5, 0.3, 0.2;
+exposure are cov * weights;
+variance is dot of weights and exposure;
+show "Portfolio variance:", round variance to 10 decimals;
+
+a is matrix {
+    2, 1;
+    1, 3;
+}
+show "Determinant:", determinant of a, "inverse:", inverse of a or stop;
+targets are 3, 5;
+show "Solve a x = (3, 5):", solve a with targets or stop;
+show "Eigenvalues:", eigenvalues(a) or stop;
+
+prices are 100 USD, 102 USD, 101 USD, 105 USD, 107 USD;
+show "Moving average:", moving average of prices over 3;
+show "Daily change:", difference of prices;

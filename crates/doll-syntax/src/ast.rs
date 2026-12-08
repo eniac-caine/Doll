@@ -162,6 +162,8 @@ pub enum TypeKind {
     Date,
     /// A random number generator, from module `random`.
     Random,
+    /// `matrix` (of decimals) or `matrix of approximate`.
+    Matrix(Box<Type>),
     /// A record or choice, by name.
     Named(String),
     /// `kind or missing`
@@ -292,6 +294,173 @@ pub enum ExprKind {
         distribution: Distribution,
         generator: Name,
     },
+    /// `derivative of E by x at v`, `second derivative of E by x at v`
+    Derivative {
+        second: bool,
+        expr: Box<Expr>,
+        var: Name,
+        at: Box<Expr>,
+    },
+    /// `gradient of E by x, y at a, b`
+    Gradient {
+        expr: Box<Expr>,
+        vars: Vec<Name>,
+        at: Vec<Expr>,
+    },
+    /// `integral of E by x from a to b [with tolerance t]`
+    Integral {
+        expr: Box<Expr>,
+        var: Name,
+        from: Bound,
+        to: Bound,
+        tolerance: Option<Box<Expr>>,
+    },
+    /// `solve E1 == E2 by x between a and b`, `… starting at v`
+    Solve {
+        left: Box<Expr>,
+        right: Box<Expr>,
+        var: Name,
+        search: Search,
+    },
+    /// `minimise E by x between a and b`, `maximise …`
+    Optimise {
+        maximise: bool,
+        expr: Box<Expr>,
+        var: Name,
+        low: Box<Expr>,
+        high: Box<Expr>,
+    },
+    /// `matrix { 2, 1; 1, 3; }`
+    Matrix(Vec<Vec<Expr>>),
+    /// Matrix and vector phrases, such as `transpose of m` or `solve m with v`.
+    MatrixOp {
+        op: MatrixOp,
+        args: Vec<Expr>,
+    },
+    /// Phrases of module `signal`, such as `convolve a with b`.
+    Signal {
+        op: SignalOp,
+        args: Vec<Expr>,
+    },
+}
+
+/// A limit of an integral.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bound {
+    Value(Box<Expr>),
+    Infinity,
+    MinusInfinity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Search {
+    /// Brent's method within `[low, high]`.
+    Between(Box<Expr>, Box<Expr>),
+    /// Newton's method from a starting value.
+    StartingAt(Box<Expr>),
+}
+
+/// The arguments each phrase takes are listed with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixOp {
+    /// `identity n`
+    Identity,
+    /// `zeros r by c`
+    Zeros,
+    /// `matrix from rows r1, r2, …`
+    FromRows,
+    /// `rows of m`
+    Rows,
+    /// `columns of m`
+    Columns,
+    /// `transpose of m`
+    Transpose,
+    /// `row i of m`
+    Row,
+    /// `column j of m`
+    Column,
+    /// `item r, c of m`
+    Element,
+    /// `determinant of m`
+    Determinant,
+    /// `inverse of m`
+    Inverse,
+    /// `solve m with v`
+    LinearSolve,
+    /// `dot of u and v`
+    Dot,
+    /// `norm of v`
+    Norm,
+    /// `cross of u and v`
+    Cross,
+    /// `elementwise product of a and b`
+    ElementwiseProduct,
+    /// `elementwise quotient of a and b`
+    ElementwiseQuotient,
+    /// `covariance matrix of m` (module `stats`)
+    CovarianceMatrix,
+    /// `correlation matrix of m` (module `stats`)
+    CorrelationMatrix,
+}
+
+impl MatrixOp {
+    pub fn word(self) -> &'static str {
+        match self {
+            MatrixOp::Identity => "identity",
+            MatrixOp::Zeros => "zeros",
+            MatrixOp::FromRows => "matrix from rows",
+            MatrixOp::Rows => "rows of",
+            MatrixOp::Columns => "columns of",
+            MatrixOp::Transpose => "transpose of",
+            MatrixOp::Row => "row … of",
+            MatrixOp::Column => "column … of",
+            MatrixOp::Element => "item … of",
+            MatrixOp::Determinant => "determinant of",
+            MatrixOp::Inverse => "inverse of",
+            MatrixOp::LinearSolve => "solve … with",
+            MatrixOp::Dot => "dot of",
+            MatrixOp::Norm => "norm of",
+            MatrixOp::Cross => "cross of",
+            MatrixOp::ElementwiseProduct => "elementwise product of",
+            MatrixOp::ElementwiseQuotient => "elementwise quotient of",
+            MatrixOp::CovarianceMatrix => "covariance matrix of",
+            MatrixOp::CorrelationMatrix => "correlation matrix of",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalOp {
+    /// `convolve a with b`
+    Convolve,
+    /// `convolve a with b keeping size`
+    ConvolveSame,
+    /// `correlate a with b`
+    Correlate,
+    /// `moving average of x over n`
+    MovingAverage,
+    /// `exponential average of x with weight w`
+    ExponentialAverage,
+    /// `difference of x`
+    Difference,
+    /// `cumulative total of x`
+    CumulativeTotal,
+    /// `lag x by n`
+    Lag,
+}
+
+impl SignalOp {
+    pub fn word(self) -> &'static str {
+        match self {
+            SignalOp::Convolve | SignalOp::ConvolveSame => "convolve",
+            SignalOp::Correlate => "correlate",
+            SignalOp::MovingAverage => "moving average of",
+            SignalOp::ExponentialAverage => "exponential average of",
+            SignalOp::Difference => "difference of",
+            SignalOp::CumulativeTotal => "cumulative total of",
+            SignalOp::Lag => "lag",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,6 +645,7 @@ impl Type {
             TypeKind::YesNo => "yes_no".into(),
             TypeKind::List(inner) => format!("list of {}", inner.to_text()),
             TypeKind::Date => "date".into(),
+            TypeKind::Matrix(inner) => format!("matrix of {}", inner.to_text()),
             TypeKind::Random => "random".into(),
             TypeKind::Named(n) => crate::display_name(n),
             TypeKind::Maybe(inner) => format!("{} or missing", inner.to_text()),
@@ -583,6 +753,119 @@ impl Expr {
             ExprKind::BusinessDay(d) => format!("(business-day {})", d.to_sexpr()),
             ExprKind::DatePart { part, date } => format!("({} {})", part.word(), date.to_sexpr()),
             ExprKind::NewRandom(seed) => format!("(random {})", seed.to_sexpr()),
+            ExprKind::Derivative {
+                second,
+                expr,
+                var,
+                at,
+            } => format!(
+                "({} {} {} {})",
+                if *second { "d2" } else { "d" },
+                expr.to_sexpr(),
+                var.text,
+                at.to_sexpr()
+            ),
+            ExprKind::Gradient { expr, vars, at } => format!(
+                "(gradient {} [{}] [{}])",
+                expr.to_sexpr(),
+                vars.iter()
+                    .map(|v| v.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                at.iter()
+                    .map(|e| e.to_sexpr())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            ExprKind::Integral {
+                expr,
+                var,
+                from,
+                to,
+                tolerance,
+            } => {
+                let bound = |b: &Bound| match b {
+                    Bound::Value(e) => e.to_sexpr(),
+                    Bound::Infinity => "inf".into(),
+                    Bound::MinusInfinity => "-inf".into(),
+                };
+                let mut s = format!(
+                    "(integral {} {} {} {}",
+                    expr.to_sexpr(),
+                    var.text,
+                    bound(from),
+                    bound(to)
+                );
+                if let Some(t) = tolerance {
+                    let _ = write!(s, " tol {}", t.to_sexpr());
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::Solve {
+                left,
+                right,
+                var,
+                search,
+            } => match search {
+                Search::Between(a, b) => format!(
+                    "(solve {} {} {} between {} {})",
+                    left.to_sexpr(),
+                    right.to_sexpr(),
+                    var.text,
+                    a.to_sexpr(),
+                    b.to_sexpr()
+                ),
+                Search::StartingAt(v) => format!(
+                    "(solve {} {} {} from {})",
+                    left.to_sexpr(),
+                    right.to_sexpr(),
+                    var.text,
+                    v.to_sexpr()
+                ),
+            },
+            ExprKind::Optimise {
+                maximise,
+                expr,
+                var,
+                low,
+                high,
+            } => format!(
+                "({} {} {} {} {})",
+                if *maximise { "max" } else { "min" },
+                expr.to_sexpr(),
+                var.text,
+                low.to_sexpr(),
+                high.to_sexpr()
+            ),
+            ExprKind::Matrix(rows) => format!(
+                "(matrix {})",
+                rows.iter()
+                    .map(|r| r.iter().map(|e| e.to_sexpr()).collect::<Vec<_>>().join(" "))
+                    .collect::<Vec<_>>()
+                    .join(" ; ")
+            ),
+            ExprKind::MatrixOp { op, args } => format!(
+                "({} {})",
+                op.word(),
+                args.iter()
+                    .map(|e| e.to_sexpr())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            ExprKind::Signal { op, args } => format!(
+                "({}{} {})",
+                op.word(),
+                if *op == SignalOp::ConvolveSame {
+                    " same"
+                } else {
+                    ""
+                },
+                args.iter()
+                    .map(|e| e.to_sexpr())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             ExprKind::NextRandom {
                 distribution,
                 generator,

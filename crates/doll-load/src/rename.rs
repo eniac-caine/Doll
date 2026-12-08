@@ -1,7 +1,9 @@
 //! Resolves every `use` and rewrites names, so a program of several files becomes one.
 
 use crate::{Unit, UnitKind};
-use doll_syntax::ast::{Block, Expr, ExprKind, Name, Stmt, StmtKind, Type, TypeKind};
+use doll_syntax::ast::{
+    Block, Bound, Expr, ExprKind, MatrixOp, Name, Search, Stmt, StmtKind, Type, TypeKind,
+};
 use doll_syntax::library;
 use doll_syntax::{Diagnostic, Span, TAG};
 use std::collections::{HashMap, HashSet};
@@ -170,8 +172,7 @@ impl<'u> Renamer<'u> {
             exports: &self.exports,
             units: self.units,
             diags,
-            random_reported: false,
-            stats_reported: false,
+            reported: HashSet::new(),
         };
 
         // Resolve the `use`s.
@@ -259,8 +260,8 @@ struct Ctx<'a, 'd> {
     exports: &'a [HashMap<String, Item>],
     units: &'a [Unit],
     diags: &'d mut Vec<Diagnostic>,
-    random_reported: bool,
-    stats_reported: bool,
+    /// Modules already reported as missing, so each is reported once.
+    reported: HashSet<String>,
 }
 
 impl Ctx<'_, '_> {
@@ -413,18 +414,9 @@ impl Ctx<'_, '_> {
     }
 
     fn needs_module(&mut self, module: &str, what: &str, span: Span) {
-        if self.modules.contains(module) {
+        if self.modules.contains(module) || !self.reported.insert(module.to_string()) {
             return;
         }
-        let reported = if module == "random" {
-            &mut self.random_reported
-        } else {
-            &mut self.stats_reported
-        };
-        if *reported {
-            return;
-        }
-        *reported = true;
         self.diags.push(
             Diagnostic::new(format!("{what} comes from module `{module}`."), span)
                 .with_help(format!("add `use {module};` at the top of the file")),
@@ -444,7 +436,9 @@ impl Ctx<'_, '_> {
                     *n = r;
                 }
             }
-            TypeKind::List(inner) | TypeKind::Maybe(inner) => self.ty(inner),
+            TypeKind::List(inner) | TypeKind::Maybe(inner) | TypeKind::Matrix(inner) => {
+                self.ty(inner)
+            }
             _ => {}
         }
     }
@@ -686,6 +680,90 @@ impl Ctx<'_, '_> {
             }
             ExprKind::NextRandom { .. } => {
                 self.needs_module("random", "`next … from`", span);
+            }
+            ExprKind::Derivative { expr, var, at, .. } => {
+                self.expr(at);
+                self.declare(var);
+                self.expr(expr);
+            }
+            ExprKind::Gradient { expr, vars, at } => {
+                for a in at {
+                    self.expr(a);
+                }
+                for v in vars.iter() {
+                    self.declare(v);
+                }
+                self.expr(expr);
+            }
+            ExprKind::Integral {
+                expr,
+                var,
+                from,
+                to,
+                tolerance,
+            } => {
+                for b in [from, to] {
+                    if let Bound::Value(v) = b {
+                        self.expr(v);
+                    }
+                }
+                if let Some(t) = tolerance {
+                    self.expr(t);
+                }
+                self.declare(var);
+                self.expr(expr);
+            }
+            ExprKind::Solve {
+                left,
+                right,
+                var,
+                search,
+            } => {
+                match search {
+                    Search::Between(a, b) => {
+                        self.expr(a);
+                        self.expr(b);
+                    }
+                    Search::StartingAt(v) => self.expr(v),
+                }
+                self.declare(var);
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::Optimise {
+                expr,
+                var,
+                low,
+                high,
+                ..
+            } => {
+                self.expr(low);
+                self.expr(high);
+                self.declare(var);
+                self.expr(expr);
+            }
+            ExprKind::Matrix(rows) => {
+                for row in rows {
+                    for e in row {
+                        self.expr(e);
+                    }
+                }
+            }
+            ExprKind::MatrixOp { op, args } => {
+                if matches!(op, MatrixOp::CovarianceMatrix | MatrixOp::CorrelationMatrix) {
+                    let what = format!("`{}`", op.word());
+                    self.needs_module("stats", &what, span);
+                }
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            ExprKind::Signal { op, args } => {
+                let what = format!("`{}`", op.word());
+                self.needs_module("signal", &what, span);
+                for a in args {
+                    self.expr(a);
+                }
             }
             ExprKind::Number(_)
             | ExprKind::Money { .. }

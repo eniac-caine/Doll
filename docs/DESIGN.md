@@ -723,7 +723,7 @@ slopes are gradient of risk(a, b) by a, b at 0.4, 0.6;     // a list of 2 values
   calculation exactly as written, through every formula it calls, so there is no step
   size to choose and no approximation error. The result is as precise as the number
   kind allows: 34 digits for `decimal`. A derivative never fails.
-- **Integrals use adaptive Gauss–Kronrod quadrature** with a fixed maximum amount of work,
+- **Integrals use double-exponential (tanh-sinh) quadrature** with a fixed maximum amount of work,
   so every program still finishes. The default target is a relative error below
   10⁻²⁰ for `decimal` and 10⁻¹² for `approximate`. Change it with `with tolerance`:
   `integral of f(x) by x from 0 to 1 with tolerance 0.000001 or stop;`
@@ -791,8 +791,8 @@ n is item 2, 1 of a;             // row 2, column 1: 1
 **Rules**
 
 - Every element of a matrix has the same kind and unit. A money matrix holds one currency.
-- Sizes are checked at compile time when they're known. Otherwise a size mismatch stops
-  the program with a message giving both sizes.
+- Sizes are checked when the program runs: a size mismatch stops the program with a
+  message giving both sizes. (Checking them before running is planned.)
 - `decimal` matrices are exact for `+ - *`. `approximate` matrices use optimised machine
   routines and are deterministic, but don't promise bit-for-bit equality with other libraries.
 - Matrices are values, like everything in Doll: `b is a;` gives an independent copy.
@@ -1367,7 +1367,7 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 | **0.1** ✓ | `decimal`, `whole`, `approximate`, money, percent, text, yes/no, lists, `is` / `starts at`, calculations, rounding, `if`, `check`, `repeat`, `for each`, formulas, `show`, plain-English errors; `doll run` and `doll check` |
 | **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs that carry the checked program and the Doll runtime |
 | **0.3** ✓ | Modules (`use`, `shared`, `as`), dates, `test` and `doll test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
-| 0.4 | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
+| **0.4** ✓ | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
 | 0.5 | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`; reading Excel, CSV and database data: `sales are read from "sales.xlsx";` |
 | 0.6 | `doll build` compiles to native code through LLVM; parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
 | 0.7 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |

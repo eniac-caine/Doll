@@ -33,6 +33,8 @@ pub enum Ty {
     /// A seeded random number generator, from module `random`.
     Random,
     List(Box<Ty>),
+    /// A matrix; every element has this kind.
+    Matrix(Box<Ty>),
     /// A record. All its money shares one currency, carried here.
     Record {
         name: String,
@@ -65,6 +67,7 @@ impl Ty {
             Ty::Date => "a date".into(),
             Ty::Random => "a random generator".into(),
             Ty::List(t) => format!("a list of {}", t.plural()),
+            Ty::Matrix(t) => format!("a matrix of {}", t.plural()),
             Ty::Record {
                 name,
                 currency: Some(Currency::Code(c)),
@@ -91,6 +94,7 @@ impl Ty {
             Ty::Date => "dates".into(),
             Ty::Random => "random generators".into(),
             Ty::List(t) => format!("lists of {}", t.plural()),
+            Ty::Matrix(t) => format!("matrices of {}", t.plural()),
             Ty::Record { name, .. } => format!("`{name}` records"),
             Ty::Choice(name) => format!("`{name}` options"),
             Ty::Maybe(t) => format!("{} that might be missing", t.plural()),
@@ -115,6 +119,7 @@ impl Ty {
                 currency: Some(currency.clone()),
             },
             Ty::List(t) => Ty::List(Box::new(t.with_currency(currency))),
+            Ty::Matrix(t) => Ty::Matrix(Box::new(t.with_currency(currency))),
             Ty::Maybe(t) => Ty::Maybe(Box::new(t.with_currency(currency))),
             other => other.clone(),
         }
@@ -125,7 +130,7 @@ impl Ty {
         match self {
             Ty::Money(c) => Some(c),
             Ty::Record { currency, .. } => currency.as_ref(),
-            Ty::List(t) | Ty::Maybe(t) => t.currency(),
+            Ty::List(t) | Ty::Maybe(t) | Ty::Matrix(t) => t.currency(),
             _ => None,
         }
     }

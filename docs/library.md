@@ -1,4 +1,4 @@
-# Doll standard library (version 0.3)
+# Doll standard library (version 0.4)
 
 This is the exact reference for Doll's built-in functions and standard library modules:
 what each function takes, what it gives, and how it calculates. The design behind them is
@@ -196,9 +196,54 @@ compounded yearly rate, `volatility` a yearly volatility and `years` the time to
 whole modules is a problem Doll reports; bring in only the names you need:
 `use black_scholes, call from finance;`.
 
+## Module `matrix`
+
+These work on matrices of numbers, exact or approximate.
+
+| Function | Gives | Can fail |
+|---|---|---|
+| `cholesky(m)` | lower triangular `L` with `m = L · transpose of L` | yes: `m` must be symmetric and positive definite |
+| `lu(m)` | a list of three matrices `L`, `U`, `P` with `P · m = L · U` (partial pivoting) | no |
+| `qr(m)` | a list of two matrices `Q`, `R` with `m = Q · R` (Householder; `R` has a non-negative diagonal) | no |
+| `svd(m)` | a list of three matrices `U`, `S`, `V` with `m = U · S · transpose of V`, singular values largest first | no |
+| `eigenvalues(m)` | a list, largest first | yes: 0.4 handles symmetric matrices only |
+| `eigenvectors(m)` | a matrix whose columns are the eigenvectors, in the same order, each with its first non-zero part positive | yes: symmetric only |
+
+`eigenvalues`, `eigenvectors` and `svd` are found by iteration (Jacobi rotations), so
+their exact results keep 30 significant digits, not 34.
+
+`covariance matrix of m` and `correlation matrix of m` come with `use stats`: the columns
+of `m` are the variables and its rows the observations; the covariance is the sample one.
+
+## Module `signal`
+
+`signal` adds phrases rather than functions: `convolve`, `correlate`, `moving average of`,
+`exponential average of`, `difference of`, `cumulative total of` and `lag`. Their rules
+are in [types.md](types.md) §19. `decimal` series are worked out exactly.
+
+## Calculus, solving and integrals
+
+These are part of the language, not a module ([types.md](types.md) §19).
+
+- **Derivatives** use forward-mode automatic differentiation: every operation, formula
+  and maths function carries the exact first and second derivative, so there is no step
+  size and `decimal` results are exact to 34 digits. Library functions without a rule of
+  their own (`finance` and `stats`) are differentiated with a five-point difference,
+  accurate to about 25 digits for `decimal` inputs.
+- **Integrals** use double-exponential (tanh-sinh) quadrature, which handles infinite
+  limits and calculations that are steep at an end. The level of detail doubles until two
+  levels agree to the tolerance: a relative 10⁻²⁰ for `decimal` and 10⁻¹² for
+  `approximate` unless `with tolerance` says otherwise. The result keeps the digits the
+  tolerance vouches for, plus four. If the work limit is reached, or the calculation
+  can't be worked out somewhere in the range, the integral fails.
+- **`solve … between`** uses Brent's method and fails unless the two sides swap order
+  between the limits. **`solve … starting at`** uses Newton's method with exact
+  derivatives, for at most 100 steps.
+- **`minimise` and `maximise`** narrow the range by golden section, refine with Newton's
+  method on the exact derivative, and compare with both ends of the range.
+
 ## Modules that come later
 
 | Module | Arrives in |
 |---|---|
-| `matrix`, `signal` | 0.4 |
 | `dates` (holiday calendars, day-count conventions), `text` | a later version |

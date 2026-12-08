@@ -1,0 +1,32 @@
+// calculus.doll: derivatives, integrals and solving, exact to 34 digits.
+
+use black_scholes, call, npv from finance;
+
+slope is derivative of x ^ 3 + 2 * x by x at 2;              // 14
+curve is second derivative of x ^ 3 by x at 2;               // 12
+area is integral of x ^ 2 by x from 0 to 3 or stop;          // 9
+show "Slope:", slope, "curve:", curve, "area:", area;
+
+// How a bond's price moves with its yield, from a formula of our own.
+formula price(y as percent) {
+    answer 1000 USD / (1 + y) ^ 10;
+}
+show "Price change per 1.00 of yield:", round derivative of price(y) by y at 4% to 2 decimals;
+
+// Delta of an option, by differentiating the price.
+delta is derivative of black_scholes(call, s, 105 USD, 5%, 20%, 1) by s at 100 USD;
+show "Delta:", round delta to 6 decimals;
+
+// The rate that makes the cash flows worth nothing today.
+flows are -1000 USD, 300 USD, 400 USD, 500 USD;
+rate is solve npv(r, flows) == 0 USD by r between -99% and 100% or stop;
+show "Internal rate of return:", round rate to 2 decimals;
+
+root is solve x ^ 2 == 2 by x starting at 1 or stop;
+show "Square root of 2:", root;
+
+best is maximise q * (100 - q) by q between 0 and 100 or stop;
+show "Best quantity:", best;
+
+area_under is integral of exp(-t ^ 2 / 2) by t from -infinity to 1.96 or stop;
+show "Normal area to 1.96:", round area_under / sqrt(2 * pi) to 6 decimals;    // 0.975002

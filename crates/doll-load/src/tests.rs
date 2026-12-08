@@ -216,8 +216,8 @@ fn standard_modules() {
         "There's no standard module called `magic`.",
     );
     one(
-        &[("main.doll", "use matrix;")],
-        "Module `matrix` isn't available yet: it arrives in Doll 0.4.",
+        &[("main.doll", "use text;")],
+        "Module `text` isn't available yet: it arrives in Doll a later version.",
     );
     one(
         &[("main.doll", "rng starts at random with seed 1;")],
@@ -253,4 +253,45 @@ fn shared_records_and_options_from_modules() {
         plan are amortisation(1000 USD, 1%, 3);
         for each row in plan { show row.number, row.balance; }",
     )]);
+}
+
+#[test]
+fn modules_for_04_phrases() {
+    one(
+        &[("main.doll", "xs are 1, 2, 3; show cumulative total of xs;")],
+        "`cumulative total of` comes from module `signal`. | add `use signal;`",
+    );
+    ok(&[(
+        "main.doll",
+        "use signal; xs are 1, 2, 3; show cumulative total of xs;",
+    )]);
+    one(
+        &[(
+            "main.doll",
+            "m is matrix { 1, 2; 3, 4; }; show covariance matrix of m;",
+        )],
+        "`covariance matrix of` comes from module `stats`.",
+    );
+    ok(&[(
+        "main.doll",
+        "use cholesky from matrix; m is matrix { 4, 2; 2, 3; }; l is cholesky(m) or stop; show l;",
+    )]);
+    one(
+        &[(
+            "main.doll",
+            "m is matrix { 4, 2; 2, 3; }; show cholesky(m) or stop;",
+        )],
+        "`cholesky` comes from module `matrix`.",
+    );
+    // A bound variable can't hide a name from another file.
+    one(
+        &[
+            (
+                "main.doll",
+                "use \"a.doll\"; show derivative of rate * 2 by rate at 1;",
+            ),
+            ("a.doll", "shared rate is 5%;"),
+        ],
+        "`rate` already means something brought in from a.doll.",
+    );
 }
