@@ -1,0 +1,8 @@
+# Written by doll: the exact version of every package this one uses, so every
+# build gives the same results. Don't edit it; `doll update` refreshes it.
+version = 1
+
+[[package]]
+name = "loan_tools"
+version = "0.1.0"
+source = "path+../loan_tools"

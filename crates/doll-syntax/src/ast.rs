@@ -342,6 +342,44 @@ pub enum ExprKind {
         op: SignalOp,
         args: Vec<Expr>,
     },
+    /// `read from "sales.csv" as Sale [in USD] [sheet "…" | table "…" | query "…"]
+    /// [column "…"]`
+    Read(Box<ReadData>),
+}
+
+/// What `read from` reads, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadData {
+    /// The file: text, relative to the file that contains the phrase.
+    pub path: Expr,
+    /// A record (one per row) or a single kind (one per cell of one column).
+    pub ty: Type,
+    /// `in USD`: the currency of the money it reads.
+    pub currency: Option<String>,
+    /// `sheet "…"`, `table "…"` or `query "…"`.
+    pub place: Option<(ReadPlace, String)>,
+    /// `column "…"`, for a single kind.
+    pub column: Option<String>,
+    /// The folder of the file that contains the phrase, with `/` separators; empty for
+    /// the current folder. Filled in by the loader.
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadPlace {
+    Sheet,
+    Table,
+    Query,
+}
+
+impl ReadPlace {
+    pub fn word(self) -> &'static str {
+        match self {
+            ReadPlace::Sheet => "sheet",
+            ReadPlace::Table => "table",
+            ReadPlace::Query => "query",
+        }
+    }
 }
 
 /// A limit of an integral.
@@ -866,6 +904,20 @@ impl Expr {
                     .collect::<Vec<_>>()
                     .join(" ")
             ),
+            ExprKind::Read(r) => {
+                let mut s = format!("(read {} {}", r.path.to_sexpr(), r.ty.to_text());
+                if let Some(c) = &r.currency {
+                    let _ = write!(s, " in {c}");
+                }
+                if let Some((place, name)) = &r.place {
+                    let _ = write!(s, " {} {name:?}", place.word());
+                }
+                if let Some(c) = &r.column {
+                    let _ = write!(s, " column {c:?}");
+                }
+                s.push(')');
+                s
+            }
             ExprKind::NextRandom {
                 distribution,
                 generator,

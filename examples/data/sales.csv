@@ -1,0 +1,7 @@
+Month,Region,Amount,Discount,Status
+2026-07-01,North,"12,400.00",5%,paid
+2026-07-01,South,"9,800.50",0%,paid
+2026-08-01,North,"15,100.00",2.5%,paid
+2026-08-01,South,"7,250.00",0%,overdue
+2026-09-01,North,"17,250.00",5%,open
+2026-09-01,South,"11,900.25",,open

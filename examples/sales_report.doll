@@ -1,0 +1,48 @@
+// sales_report.doll: reads a CSV file of sales and reports on it.
+// The file is data/sales.csv, next to this program. Its columns fill the fields
+// of `Sale` by name; the amounts are in EUR.
+
+choice Status is paid, open, overdue;
+
+record Sale {
+    month as date;
+    region as text;
+    amount as money with 2 decimals;
+    discount as percent or missing;
+    status as Status;
+}
+
+sales are read from "data/sales.csv" as Sale in EUR or stop;
+
+show "Sales read:", count of sales;                        // 6
+
+total starts at 0 EUR;
+north starts at 0 EUR;
+waiting starts at 0 EUR;
+discounts starts at 0 EUR;
+for each sale in sales {
+    add sale.amount to total;
+    if sale.region == "North" {
+        add sale.amount to north;
+    }
+    check sale.status {
+        when paid { }
+        when open, overdue { add sale.amount to waiting; }
+    }
+    // An empty discount cell is missing: no discount.
+    add round sale.amount * (sale.discount or else 0%) to 2 decimals to discounts;
+}
+
+show "Total:", total;                                       // 73700.75 EUR
+show "North:", north;                                       // 44750.00 EUR
+show "Not yet paid:", waiting;                              // 36400.25 EUR
+show "Discounts given:", discounts;                         // 1860.00 EUR
+
+// One column on its own, as a list.
+amounts are read from "data/sales.csv" as money in EUR column "Amount" or stop;
+show "Largest sale:", largest of amounts or else 0 EUR;    // 17250.00 EUR
+
+test "every sale was read" {
+    expect count of sales == 6;
+    expect total == total of amounts;
+}

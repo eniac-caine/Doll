@@ -5,6 +5,7 @@
 //! missing) and reports calculations that make no financial sense, such as adding USD to
 //! EUR. The rules are in `docs/types.md`.
 
+mod data;
 mod library;
 mod maths;
 mod ty;
@@ -1496,6 +1497,7 @@ impl<'p> Checker<'p> {
         if let Ty::Fallible(inner) = v.ty {
             let name = match &e.kind {
                 ExprKind::Call { callee, .. } => format!("`{}`", callee.text),
+                ExprKind::Read(_) => "Reading data".into(),
                 _ => "This formula".into(),
             };
             self.problem_help(
@@ -1831,6 +1833,7 @@ impl<'p> Checker<'p> {
             | ExprKind::Matrix(_)
             | ExprKind::MatrixOp { .. }
             | ExprKind::Signal { .. } => self.maths_expr(e),
+            ExprKind::Read(r) => self.read_data(r, e.span),
             ExprKind::Date { .. } => Val::of(Ty::Date),
             ExprKind::DateShift {
                 amount, unit, date, ..

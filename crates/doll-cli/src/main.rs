@@ -2,14 +2,14 @@
 
 mod bundle;
 
-use doll_load::{DiskFiles, Files, Loaded, MemoryFiles};
+use doll_load::{DiskFiles, Files, Loaded, MemoryFiles, PackageRoot, Packages};
 use doll_syntax::{Diagnostic, SourceFile, TokenKind, lex};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: doll <command> <file.doll>
+Usage: doll <command> [file.doll]
 
 Commands:
   run      Run a program
@@ -17,20 +17,37 @@ Commands:
   test     Run the tests in a program and the files it uses
   build    Make a standalone program that runs without Doll installed
            (add `--output <path>` to choose where it goes)
+  new      Make a new package: `doll new loan_tools`
+  add      Add a dependency to this package:
+           `doll add rates --path ../rates`
+           `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`
+  update   Move Git dependencies to their latest commits and rewrite doll.lock
   tokens   Show how Doll splits a file into tokens
   help     Show this message
   version  Show the Doll version
+
+Inside a package (a folder with a doll.toml), run, check, test and build work on its
+main.doll when no file is given.
 ";
 
 fn main() -> ExitCode {
     // A program made by `doll build` carries its files; run that instead of the command.
     match bundle::embedded() {
-        Ok(Some(files)) => {
-            let main = files[0].0.clone();
+        Ok(Some(program)) => {
+            let main = program.files[0].0.clone();
             let memory = MemoryFiles {
-                files: files.into_iter().collect(),
+                files: program.files.into_iter().collect(),
             };
-            return run_files(&main, &memory);
+            // Data files sit next to the program.
+            let data_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .unwrap_or_default();
+            let target = Target {
+                main,
+                packages: program.packages,
+            };
+            return run_files(&target, &memory, &doll_run::Options { data_dir });
         }
         Ok(None) => {}
         Err(e) => {
@@ -40,6 +57,7 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let file = args.get(1).map(String::as_str);
     match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
@@ -49,32 +67,252 @@ fn main() -> ExitCode {
             println!("doll {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some("tokens") => match args.get(1) {
+        Some("tokens") => match file {
             Some(path) => tokens(path),
             None => usage_error("`doll tokens` needs a file, such as `doll tokens shop.doll`."),
         },
-        Some("check") => match args.get(1) {
-            Some(path) => check(path),
-            None => usage_error("`doll check` needs a file, such as `doll check shop.doll`."),
+        Some("check") => with_target(file, "check", check),
+        Some("run") => with_target(file, "run", |t| {
+            run_files(t, &DiskFiles, &doll_run::Options::default())
+        }),
+        Some("test") => with_target(file, "test", test),
+        Some("build") => {
+            let (file, output) = match &args[1..] {
+                [] => (None, None),
+                [flag, out] if flag == "--output" || flag == "-o" => (None, Some(out)),
+                [path] if !path.starts_with('-') => (Some(path.as_str()), None),
+                [path, flag, out] if flag == "--output" || flag == "-o" => {
+                    (Some(path.as_str()), Some(out))
+                }
+                [.., flag] if flag == "--output" || flag == "-o" => {
+                    return usage_error("`--output` needs a path, such as `--output shop.exe`.");
+                }
+                [_, other, ..] | [other] => {
+                    return usage_error(&format!("`{other}` isn't an option of `doll build`."));
+                }
+            };
+            with_target(file, "build", |t| build(t, output))
+        }
+        Some("new") => match &args[1..] {
+            [name] => new_package(name),
+            _ => usage_error("`doll new` needs the package's name, such as `doll new loan_tools`."),
         },
-        Some("run") => match args.get(1) {
-            Some(path) => run_files(path, &DiskFiles),
-            None => usage_error("`doll run` needs a file, such as `doll run shop.doll`."),
-        },
-        Some("test") => match args.get(1) {
-            Some(path) => test(path),
-            None => usage_error("`doll test` needs a file, such as `doll test loan.doll`."),
-        },
-        Some("build") => match &args[1..] {
-            [path] => build(path, None),
-            [path, flag, out] if flag == "--output" || flag == "-o" => build(path, Some(out)),
-            [_, flag] if flag == "--output" || flag == "-o" => {
-                usage_error("`--output` needs a path, such as `--output shop.exe`.")
-            }
-            [_, other, ..] => usage_error(&format!("`{other}` isn't an option of `doll build`.")),
-            [] => usage_error("`doll build` needs a file, such as `doll build shop.doll`."),
-        },
+        Some("add") => add(&args[1..]),
+        Some("update") => update(),
         Some(other) => usage_error(&format!("`{other}` isn't a doll command.")),
+    }
+}
+
+/// A program to work on: its main file and the packages it can use.
+struct Target {
+    main: String,
+    packages: Packages,
+}
+
+/// Works out the program for `run`, `check`, `test` or `build`, fetching its
+/// packages, then does `then` with it.
+fn with_target(
+    file: Option<&str>,
+    command: &str,
+    then: impl FnOnce(&Target) -> ExitCode,
+) -> ExitCode {
+    match target(file, command) {
+        Ok(t) => then(&t),
+        Err(code) => code,
+    }
+}
+
+fn target(file: Option<&str>, command: &str) -> Result<Target, ExitCode> {
+    let cwd = std::env::current_dir().map_err(|e| {
+        eprintln!("Can't find the current folder: {e}");
+        ExitCode::FAILURE
+    })?;
+    let main_path = match file {
+        Some(f) => cwd.join(f),
+        None => {
+            let Some(root) = doll_pkg::find_root(&cwd) else {
+                return Err(usage_error(&format!(
+                    "`doll {command}` needs a file, such as `doll {command} shop.doll`, or a package: a folder with a doll.toml (`doll new`)."
+                )));
+            };
+            let main = root.join(doll_pkg::MAIN);
+            if !main.is_file() {
+                eprintln!(
+                    "This package has no {} for `doll {command}` to work on ({}).",
+                    doll_pkg::MAIN,
+                    root.display()
+                );
+                return Err(ExitCode::FAILURE);
+            }
+            main
+        }
+    };
+    let root = main_path.parent().and_then(doll_pkg::find_root);
+    let Some(root) = root else {
+        return Ok(Target {
+            main: file.map_or_else(|| shown(&cwd, &main_path), str::to_string),
+            packages: Packages::default(),
+        });
+    };
+    let resolved = doll_pkg::resolve(&root, false).map_err(|e| {
+        eprintln!("{e}");
+        ExitCode::FAILURE
+    })?;
+    let roots = resolved
+        .packages
+        .iter()
+        .map(|p| PackageRoot {
+            dir: shown(&cwd, &p.dir),
+            deps: p
+                .dependencies
+                .iter()
+                .map(|(name, dir)| (name.clone(), shown(&cwd, dir)))
+                .collect(),
+        })
+        .collect();
+    Ok(Target {
+        main: shown(&cwd, &main_path),
+        packages: Packages { roots },
+    })
+}
+
+/// A path as the loader writes it: relative to the current folder where it can be,
+/// with `/` separators.
+fn shown(cwd: &Path, path: &Path) -> String {
+    let path = doll_load::normalise(&cwd.join(path).to_string_lossy());
+    let cwd = doll_load::normalise(&cwd.to_string_lossy());
+    if path == cwd {
+        return String::new();
+    }
+    let a: Vec<&str> = cwd.split('/').collect();
+    let b: Vec<&str> = path.split('/').collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    // Nothing in common, such as another drive: keep the whole path.
+    if common == 0 {
+        return path;
+    }
+    let mut parts: Vec<&str> = vec![".."; a.len() - common];
+    parts.extend(&b[common..]);
+    parts.join("/")
+}
+
+fn new_package(name: &str) -> ExitCode {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    match doll_pkg::create(&cwd, name) {
+        Ok(_) => {
+            println!(
+                "Made package `{name}` in {name}/: doll.toml, lib.doll (what it shares) and main.doll (what `doll run` runs)."
+            );
+            println!("Try it: cd {name} && doll run");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn add(args: &[String]) -> ExitCode {
+    let help = "Write `doll add rates --path ../rates` or `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`.";
+    let Some((name, rest)) = args.split_first() else {
+        return usage_error(&format!("`doll add` needs a package name. {help}"));
+    };
+    let mut path = None;
+    let mut git = None;
+    let mut reference = doll_pkg::GitRef::Default;
+    let mut i = 0;
+    while i < rest.len() {
+        let Some(value) = rest.get(i + 1).cloned() else {
+            return usage_error(&format!("`{}` needs a value. {help}", rest[i]));
+        };
+        match rest[i].as_str() {
+            "--path" => path = Some(value),
+            "--git" => git = Some(value),
+            "--tag" => reference = doll_pkg::GitRef::Tag(value),
+            "--branch" => reference = doll_pkg::GitRef::Branch(value),
+            "--rev" => reference = doll_pkg::GitRef::Rev(value),
+            other => {
+                return usage_error(&format!("`{other}` isn't an option of `doll add`. {help}"));
+            }
+        }
+        i += 2;
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let Some(root) = doll_pkg::find_root(&cwd) else {
+        eprintln!(
+            "`doll add` works inside a package: a folder with a doll.toml. Make one with `doll new`."
+        );
+        return ExitCode::FAILURE;
+    };
+    let source = match (path, git) {
+        (Some(p), None) if reference == doll_pkg::GitRef::Default => {
+            // Written relative to the package, wherever the command runs.
+            let full = cwd.join(&p);
+            let rel = shown(&root, &full);
+            doll_pkg::Source::Path(if rel.is_empty() { ".".into() } else { rel })
+        }
+        (None, Some(url)) => doll_pkg::Source::Git { url, reference },
+        (Some(_), None) => {
+            return usage_error(&format!(
+                "`--tag`, `--branch` and `--rev` go with `--git`. {help}"
+            ));
+        }
+        (Some(_), Some(_)) => {
+            return usage_error(&format!("Give `--path` or `--git`, not both. {help}"));
+        }
+        (None, None) => return usage_error(&format!("Say where `{name}` comes from. {help}")),
+    };
+    let old = match doll_pkg::add_dependency(&root, name, &source) {
+        Ok(old) => old,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match doll_pkg::resolve(&root, false) {
+        Ok(_) => {
+            let from = match &source {
+                doll_pkg::Source::Path(p) => p.clone(),
+                doll_pkg::Source::Git { url, .. } => url.clone(),
+                doll_pkg::Source::Registry(v) => v.clone(),
+            };
+            println!("Added `{name}` from {from}. Use it with `use {name};`.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            // Put doll.toml back as it was.
+            let _ = std::fs::write(root.join(doll_pkg::MANIFEST), old);
+            eprintln!("{e}");
+            eprintln!("doll.toml is unchanged.");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn update() -> ExitCode {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let Some(root) = doll_pkg::find_root(&cwd) else {
+        eprintln!("`doll update` works inside a package: a folder with a doll.toml.");
+        return ExitCode::FAILURE;
+    };
+    match doll_pkg::resolve(&root, true) {
+        Ok(r) => {
+            let n = r.packages.len() - 1;
+            println!(
+                "Updated: {n} {} up to date in doll.lock.",
+                if n == 1 {
+                    "dependency is"
+                } else {
+                    "dependencies are"
+                }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -114,8 +352,9 @@ fn tokens(path: &str) -> ExitCode {
 
 /// Loads a program and every file and module it uses, then checks it. Prints the
 /// problems and gives `None` if there are any.
-fn load_checked(path: &str, files: &dyn Files) -> Option<Loaded> {
-    let loaded = match doll_load::load(path, files) {
+fn load_checked(target: &Target, files: &dyn Files) -> Option<Loaded> {
+    let path = target.main.as_str();
+    let loaded = match doll_load::load_with(path, files, &target.packages) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Can't read {path}: {e}");
@@ -131,23 +370,23 @@ fn load_checked(path: &str, files: &dyn Files) -> Option<Loaded> {
     }
 }
 
-fn check(path: &str) -> ExitCode {
-    match load_checked(path, &DiskFiles) {
+fn check(target: &Target) -> ExitCode {
+    match load_checked(target, &DiskFiles) {
         Some(_) => {
-            println!("No problems found in {path}.");
+            println!("No problems found in {}.", target.main);
             ExitCode::SUCCESS
         }
         None => ExitCode::FAILURE,
     }
 }
 
-fn run_files(path: &str, files: &dyn Files) -> ExitCode {
-    let Some(loaded) = load_checked(path, files) else {
+fn run_files(target: &Target, files: &dyn Files, options: &doll_run::Options) -> ExitCode {
+    let Some(loaded) = load_checked(target, files) else {
         return ExitCode::FAILURE;
     };
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    let result = doll_run::run(&loaded.program, &mut out);
+    let result = doll_run::run_with(&loaded.program, &mut out, options);
     let _ = out.flush();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -158,8 +397,9 @@ fn run_files(path: &str, files: &dyn Files) -> ExitCode {
     }
 }
 
-fn test(path: &str) -> ExitCode {
-    let Some(loaded) = load_checked(path, &DiskFiles) else {
+fn test(target: &Target) -> ExitCode {
+    let path = target.main.as_str();
+    let Some(loaded) = load_checked(target, &DiskFiles) else {
         return ExitCode::FAILURE;
     };
     let results = match doll_run::run_tests(&loaded.program) {
@@ -198,14 +438,11 @@ fn test(path: &str) -> ExitCode {
     }
 }
 
-fn build(path: &str, output: Option<&String>) -> ExitCode {
-    let Some(loaded) = load_checked(path, &DiskFiles) else {
+fn build(target: &Target, output: Option<&String>) -> ExitCode {
+    let path = target.main.as_str();
+    let Some(loaded) = load_checked(target, &DiskFiles) else {
         eprintln!("Nothing was built.");
         return ExitCode::FAILURE;
-    };
-    let target = match output {
-        Some(out) => PathBuf::from(out),
-        None => default_output(Path::new(path)),
     };
     // Inside the program, files are named relative to the main file's folder, so
     // messages say `rates.doll`, not the folder the program was built in.
@@ -215,16 +452,35 @@ fn build(path: &str, output: Option<&String>) -> ExitCode {
         .iter()
         .map(|(name, text)| (relative(&main_dir, name), text.clone()))
         .collect();
-    match bundle::write(&target, &files) {
+    let packages = Packages {
+        roots: target
+            .packages
+            .roots
+            .iter()
+            .map(|r| PackageRoot {
+                dir: relative(&main_dir, &r.dir),
+                deps: r
+                    .deps
+                    .iter()
+                    .map(|(n, d)| (n.clone(), relative(&main_dir, d)))
+                    .collect(),
+            })
+            .collect(),
+    };
+    let out_path = match output {
+        Some(out) => PathBuf::from(out),
+        None => default_output(Path::new(path)),
+    };
+    match bundle::write(&out_path, &files, &packages) {
         Ok(()) => {
             println!(
                 "Built {}. It runs on its own: Doll doesn't need to be installed.",
-                target.display()
+                out_path.display()
             );
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("Can't build {}: {e}", target.display());
+            eprintln!("Can't build {}: {e}", out_path.display());
             ExitCode::FAILURE
         }
     }

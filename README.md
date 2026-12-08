@@ -23,11 +23,12 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.4 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.5 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
-> choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices and the `maths`,
-> `stats`, `random`, `finance`, `matrix` and `signal` libraries
+> choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
+> reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)) and the
+> `maths`, `stats`, `random`, `finance`, `matrix` and `signal` libraries
 > ([docs/library.md](docs/library.md)) all work. Features marked for later versions in the [roadmap](#roadmap) are
 > designed but not built yet.
 
@@ -428,9 +429,32 @@ show monthly_payment(200_000 USD, 6%, 360);      // 1199.10 USD
 
 - A file that other files use may contain only definitions, so using a file never runs code.
 - Circular `use` and name clashes are compile errors.
-- **Packages** are folders with a `doll.toml`. `doll add <package>` adds a dependency, and
-  `doll.lock` pins exact versions so builds can be repeated.
+- **Packages** are folders with a `doll.toml`. `doll new` makes one, `doll add` adds a
+  dependency from a folder or a Git repository, and `doll.lock` pins exact commits so
+  builds can be repeated. `use loan_tools;` brings in what a package shares
+  ([docs/packages.md](docs/packages.md)).
 - Packages follow every Doll rule; none can bring in unsafe code.
+
+**Data** is read from CSV, Excel and SQLite files into records, exactly:
+
+```doll
+record Sale {
+    month as date;
+    region as text;
+    amount as money with 2 decimals;
+}
+
+sales are read from "data/sales.csv" as Sale in EUR or stop;
+q4 are read from "book.xlsx" as Sale in EUR sheet "Q4" or stop;
+big are read from "shop.db" as Sale in EUR query "SELECT * FROM sales WHERE amount > 1000" or stop;
+```
+
+Each column fills the field with its name. A cell that doesn't fit stops the program
+with the file, row and column:
+
+```
+The data can't be read. data/sales.csv, row 4, column `Amount`: "12x" isn't an amount.
+```
 
 **Tests** sit next to the code they check:
 
@@ -531,8 +555,10 @@ cargo run -p doll-cli -- run examples/shop.doll
 |---|---|
 | `crates/doll-syntax` | Lexer, parser, syntax tree and plain-English error messages |
 | `crates/doll-types` | Type checker: number kinds, currencies, percentages, formulas |
-| `crates/doll-load` | Loads a program with the files and library modules it uses |
+| `crates/doll-load` | Loads a program with the files, library modules and packages it uses |
+| `crates/doll-data` | Reads tables from CSV, Excel and SQLite files |
 | `crates/doll-run` | Interpreter, exact 34-digit decimal arithmetic and the standard library |
+| `crates/doll-pkg` | Packages: `doll.toml`, `doll.lock` and fetching dependencies |
 | `crates/doll-cli` | The `doll` command |
 | `examples/` | Example programs; each `.out` file holds the exact output the tests expect |
 | `docs/` | Design document, grammar, type rules, library reference and Doll Proposals |
@@ -544,7 +570,13 @@ doll run   model.doll     # compile and run straight away
 doll build model.doll     # make a standalone program
 doll check model.doll     # type-check and report problems only
 doll test  model.doll     # run the tests in the file
+doll new   loan_tools     # make a package
+doll add   rates --git <url> --tag v1   # add a dependency (or --path ../rates)
+doll update               # move Git dependencies to their latest commits
 ```
+
+Inside a package, `doll run`, `check`, `test` and `build` work on its `main.doll` when no
+file is given.
 
 ---
 
@@ -565,6 +597,7 @@ doll test  model.doll     # run the tests in the file
 | Calculus and solving | `derivative of` `second derivative of` `gradient of` `integral of` `by` `at` `solve` `minimise` `maximise` |
 | Matrices | `matrix` `identity` `transpose of` `determinant of` `inverse of` `elementwise product of` `dot of` |
 | Modules | `use` `from` `as` `shared` |
+| Data | `read from … as …` `in` `sheet` `table` `query` `column` |
 | Tests, output | `test` `expect` `show` |
 
 The full specification, including every rule, example and design decision, is in
@@ -580,7 +613,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs |
 | **0.3** ✓ | Modules (`use`, `shared`), dates, tests; `maths` (including trigonometry), `stats`, `random`, `finance` |
 | **0.4** ✓ | Derivatives, integrals, `solve`, matrices and vectors, convolution |
-| 0.5 | Packages (`doll.toml`, `doll add`); reading CSV, Excel and database data |
+| **0.5** ✓ | Packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`); reading CSV, Excel and SQLite data |
 | 0.6 | Native code through LLVM; safe parallelism; `realtime` formulas |
 | 0.7 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |

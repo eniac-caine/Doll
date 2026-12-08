@@ -16,6 +16,7 @@ doll-syntax = { path = "../doll-syntax" }
 doll-types = { path = "../doll-types" }
 doll-load = { path = "../doll-load" }
 doll-run = { path = "../doll-run" }
+doll-pkg = { path = "../doll-pkg" }
 
 [lints]
 workspace = true

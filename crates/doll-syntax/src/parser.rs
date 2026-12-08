@@ -1503,6 +1503,12 @@ impl<'a> Parser<'a> {
     /// such as `total of sales` or `item 2 of payments`.
     fn name_primary(&mut self, t: &Token) -> PResult<ExprKind> {
         let word = self.text(t);
+        // `read from "sales.csv" as Sale`
+        if word == "read" && self.nth_is_word(1, "from") {
+            self.advance();
+            self.advance();
+            return self.read_phrase();
+        }
         if let Some(kind) = self.maths_phrase(word)? {
             return Ok(kind);
         }
@@ -1713,6 +1719,83 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses an operand of a phrase where `name with …` doesn't make a record.
+    /// The rest of `read from PATH as KIND …`, after `from`.
+    fn read_phrase(&mut self) -> PResult<ExprKind> {
+        let help = "write `read from \"sales.csv\" as Sale`, where `Sale` is a record with a field for each column.";
+        let path = self.primary()?;
+        self.expect_kw(K::As, Some(help))?;
+        let ty = self.parse_type()?;
+        let mut data = ReadData {
+            path,
+            ty,
+            currency: None,
+            place: None,
+            column: None,
+            folder: String::new(),
+        };
+        loop {
+            let text_next = matches!(self.nth_kind(1), T::Text(_));
+            if self.at_word("in") && *self.nth_kind(1) == T::Currency {
+                let start = self.advance().span.start;
+                let code = self.advance();
+                if data.currency.is_some() {
+                    return Err(self.error(
+                        self.span_from(start),
+                        "The currency is given twice.",
+                        None,
+                    ));
+                }
+                data.currency = Some(self.text(&code).to_string());
+                continue;
+            }
+            let place = match self.peek().kind {
+                T::Name if text_next => match self.text(&self.peek().clone()) {
+                    "sheet" => Some(ReadPlace::Sheet),
+                    "table" => Some(ReadPlace::Table),
+                    "query" => Some(ReadPlace::Query),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(place) = place {
+                let start = self.advance().span.start;
+                let T::Text(name) = self.advance().kind else {
+                    unreachable!("checked above")
+                };
+                if let Some((before, _)) = data.place {
+                    return Err(self.error(
+                        self.span_from(start),
+                        format!(
+                            "This already says `{}`, so it can't also say `{}`.",
+                            before.word(),
+                            place.word()
+                        ),
+                        Some("data comes from one sheet, one table or one query"),
+                    ));
+                }
+                data.place = Some((place, name));
+                continue;
+            }
+            if self.at_word("column") && text_next {
+                let start = self.advance().span.start;
+                let T::Text(name) = self.advance().kind else {
+                    unreachable!("checked above")
+                };
+                if data.column.is_some() {
+                    return Err(self.error(
+                        self.span_from(start),
+                        "The column is given twice.",
+                        None,
+                    ));
+                }
+                data.column = Some(name);
+                continue;
+            }
+            break;
+        }
+        Ok(ExprKind::Read(Box::new(data)))
+    }
+
     fn phrase_operand(&mut self) -> PResult<Expr> {
         self.no_record += 1;
         let e = self.sum();
@@ -2844,5 +2927,39 @@ mod tests {
         assert_eq!(expr("lag prices by 1"), "(lag prices 1)");
         // Records are still made with `with` elsewhere.
         assert_eq!(expr("P with x 1"), "(new P (x 1))");
+    }
+
+    #[test]
+    fn read_phrases() {
+        assert_eq!(
+            expr(r#"read from "sales.csv" as Sale"#),
+            r#"(read "sales.csv" Sale)"#
+        );
+        assert_eq!(
+            expr(r#"read from "book.xlsx" as Sale in USD sheet "2026" or stop"#),
+            r#"(or-stop (read "book.xlsx" Sale in USD sheet "2026"))"#
+        );
+        assert_eq!(
+            expr(r#"read from file as money in EUR column "Amount""#),
+            r#"(read file money in EUR column "Amount")"#
+        );
+        assert_eq!(
+            expr(r#"read from "shop.db" as Sale in USD query "select * from sales" or else none"#),
+            r#"(or-else (read "shop.db" Sale in USD query "select * from sales") none)"#
+        );
+        assert_eq!(
+            expr(r#"read from "a.csv" as decimal or missing column "x""#),
+            r#"(read "a.csv" decimal or missing column "x")"#
+        );
+        // `read` is still an ordinary name.
+        assert_eq!(expr("read + 1"), "(+ read 1)");
+        assert_eq!(
+            problems(r#"x is read from "a.db" as T table "a" query "b";"#),
+            vec!["This already says `table`, so it can't also say `query`."]
+        );
+        assert_eq!(
+            problems(r#"x is read from "a.csv" Sale;"#)[0],
+            "Doll expected `as` here, but found `Sale`."
+        );
     }
 }

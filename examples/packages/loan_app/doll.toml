@@ -1,0 +1,6 @@
+[package]
+name = "loan_app"
+version = "0.1.0"
+
+[dependencies]
+loan_tools = { path = "../loan_tools" }

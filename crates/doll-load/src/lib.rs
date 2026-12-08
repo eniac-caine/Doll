@@ -44,6 +44,44 @@ impl Files for MemoryFiles {
     }
 }
 
+/// The packages a program can use: for each package folder, where each of its
+/// dependencies is. Paths are normalised, with `/` separators, like file paths.
+#[derive(Debug, Clone, Default)]
+pub struct Packages {
+    pub roots: Vec<PackageRoot>,
+}
+
+/// One package and its dependencies.
+#[derive(Debug, Clone, Default)]
+pub struct PackageRoot {
+    /// The package's folder; empty for the current folder.
+    pub dir: String,
+    /// Each dependency's name and folder.
+    pub deps: HashMap<String, String>,
+}
+
+/// The file a package shares its names from.
+pub const PACKAGE_LIB: &str = "lib.doll";
+
+/// Whether `file` is inside folder `dir`.
+fn inside(dir: &str, file: &str) -> bool {
+    if dir.is_empty() {
+        !file.starts_with("../") && !file.starts_with('/') && file.chars().nth(1) != Some(':')
+    } else {
+        file.starts_with(&format!("{dir}/"))
+    }
+}
+
+impl Packages {
+    /// The package that `file` belongs to: the innermost package folder holding it.
+    pub fn owner(&self, file: &str) -> Option<&PackageRoot> {
+        self.roots
+            .iter()
+            .filter(|r| inside(&r.dir, file))
+            .max_by_key(|r| r.dir.len() + usize::from(!r.dir.is_empty()))
+    }
+}
+
 /// The texts of all files of a program, joined, and where each one starts.
 #[derive(Debug, Clone, Default)]
 pub struct SourceMap {
@@ -172,10 +210,16 @@ struct Unit {
 
 /// Loads the program whose main file is `main`.
 pub fn load(main: &str, files: &dyn Files) -> io::Result<Loaded> {
+    load_with(main, files, &Packages::default())
+}
+
+/// Loads the program whose main file is `main`, with `packages` available to `use`.
+pub fn load_with(main: &str, files: &dyn Files, packages: &Packages) -> io::Result<Loaded> {
     let main = normalise(main);
     let text = files.read(&main)?;
     let mut loader = Loader {
         files,
+        packages,
         units: Vec::new(),
         by_name: HashMap::new(),
         problems: Vec::new(),
@@ -195,6 +239,7 @@ pub fn load_text(name: &str, text: &str) -> Loaded {
 
 struct Loader<'f> {
     files: &'f dyn Files,
+    packages: &'f Packages,
     units: Vec<Unit>,
     by_name: HashMap<(UnitKind, String), usize>,
     /// Problems found before the final parse, with spans local to their unit:
@@ -244,58 +289,18 @@ impl Loader<'_> {
         let mut targets = Vec::new();
         for (source, span) in uses {
             let target = match source {
-                UseSource::Module(name) => self.module_unit(unit, &name.text, name.span),
+                UseSource::Module(name) => self.module_unit(unit, &name.text, name.span, stack),
                 UseSource::File {
                     path,
                     span: path_span,
                 } => {
                     let full = resolve(&self.units[unit].name, &path);
-                    match self.by_name.get(&(UnitKind::File, full.clone())).copied() {
-                        Some(existing) => {
-                            if let Some(pos) = stack.iter().position(|u| *u == existing) {
-                                let mut chain: Vec<String> = stack[pos..]
-                                    .iter()
-                                    .map(|u| self.units[*u].name.clone())
-                                    .collect();
-                                chain.push(full.clone());
-                                self.problem(
-                                    unit,
-                                    span,
-                                    format!(
-                                        "These files use each other in a circle: {}.",
-                                        chain.join(" → ")
-                                    ),
-                                    Some(
-                                        "move what they both need into a third file that both use",
-                                    ),
-                                );
-                                None
-                            } else {
-                                Some(existing)
-                            }
-                        }
-                        None => match self.files.read(&full) {
-                            Ok(text) => {
-                                let id = self.add_unit(&full, text, UnitKind::File);
-                                self.discover(id, stack);
-                                Some(id)
-                            }
-                            Err(e) => {
-                                let reason = if e.kind() == io::ErrorKind::NotFound {
-                                    "there is no such file".to_string()
-                                } else {
-                                    e.to_string()
-                                };
-                                self.problem(
-                                    unit,
-                                    path_span,
-                                    format!("Can't use \"{path}\": {reason} ({full})."),
-                                    Some("paths are relative to the file that contains the `use`"),
-                                );
-                                None
-                            }
-                        },
-                    }
+                    self.file_unit(unit, &full, span, path_span, stack, &|reason| {
+                        (
+                            format!("Can't use \"{path}\": {reason} ({full})."),
+                            "paths are relative to the file that contains the `use`".into(),
+                        )
+                    })
                 }
             };
             targets.push(target);
@@ -304,9 +309,87 @@ impl Loader<'_> {
         stack.pop();
     }
 
-    fn module_unit(&mut self, unit: usize, name: &str, span: Span) -> Option<usize> {
+    /// Loads the file at `full`, or finds it already loaded. `missing` gives the
+    /// message and help when it can't be read.
+    fn file_unit(
+        &mut self,
+        unit: usize,
+        full: &str,
+        span: Span,
+        path_span: Span,
+        stack: &mut Vec<usize>,
+        missing: &dyn Fn(&str) -> (String, String),
+    ) -> Option<usize> {
+        match self
+            .by_name
+            .get(&(UnitKind::File, full.to_string()))
+            .copied()
+        {
+            Some(existing) => {
+                if let Some(pos) = stack.iter().position(|u| *u == existing) {
+                    let mut chain: Vec<String> = stack[pos..]
+                        .iter()
+                        .map(|u| self.units[*u].name.clone())
+                        .collect();
+                    chain.push(full.to_string());
+                    self.problem(
+                        unit,
+                        span,
+                        format!(
+                            "These files use each other in a circle: {}.",
+                            chain.join(" → ")
+                        ),
+                        Some("move what they both need into a third file that both use"),
+                    );
+                    None
+                } else {
+                    Some(existing)
+                }
+            }
+            None => match self.files.read(full) {
+                Ok(text) => {
+                    let id = self.add_unit(full, text, UnitKind::File);
+                    self.discover(id, stack);
+                    Some(id)
+                }
+                Err(e) => {
+                    let reason = if e.kind() == io::ErrorKind::NotFound {
+                        "there is no such file".to_string()
+                    } else {
+                        e.to_string()
+                    };
+                    let (message, help) = missing(&reason);
+                    self.problem(unit, path_span, message, Some(&help));
+                    None
+                }
+            },
+        }
+    }
+
+    fn module_unit(
+        &mut self,
+        unit: usize,
+        name: &str,
+        span: Span,
+        stack: &mut Vec<usize>,
+    ) -> Option<usize> {
         if let Some(id) = self.by_name.get(&(UnitKind::Module, name.to_string())) {
             return Some(*id);
+        }
+        // A package this file's package depends on.
+        let package = self
+            .packages
+            .owner(&self.units[unit].name)
+            .and_then(|root| root.deps.get(name))
+            .cloned();
+        if let Some(dir) = package {
+            let lib = normalise(&format!("{dir}/{PACKAGE_LIB}"));
+            return self.file_unit(unit, &lib, span, span, stack, &|reason| {
+                (
+                    format!("Can't use package `{name}`: its {PACKAGE_LIB} can't be read: {reason} ({lib})."),
+                    format!("a package shares its names from {PACKAGE_LIB}, next to its doll.toml"),
+                )
+            });
         }
         match library::module(name) {
             Some(m) => Some(self.add_unit(name, m.prelude.to_string(), UnitKind::Module)),
@@ -319,10 +402,21 @@ impl Loader<'_> {
                         ),
                         None,
                     ),
+                    None if self.packages.owner(&self.units[unit].name).is_some() => (
+                        format!("There's no standard module or package called `{name}`."),
+                        Some(format!(
+                            "to use a package, add it with `doll add {name} --path …` or `--git …`; the modules are {}",
+                            library::MODULES
+                                .iter()
+                                .map(|m| format!("`{}`", m.name))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )),
+                    ),
                     None => (
                         format!("There's no standard module called `{name}`."),
                         Some(format!(
-                            "the modules are {}; to use a file, put its name in quotes: `use \"{name}.doll\";`",
+                            "the modules are {}; to use a file, put its name in quotes: `use \"{name}.doll\";`; packages need a doll.toml (`doll new`)",
                             library::MODULES
                                 .iter()
                                 .map(|m| format!("`{}`", m.name))

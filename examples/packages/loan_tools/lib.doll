@@ -1,0 +1,31 @@
+// lib.doll of loan_tools: what `use loan_tools;` brings in. Only what is marked
+// `shared` can be used from outside the package.
+
+shared record Loan {
+    amount as money;
+    yearly_rate as percent;
+    months as whole;
+}
+
+shared formula monthly_payment(loan as Loan) {
+    if loan.yearly_rate == 0% {
+        answer round loan.amount / loan.months to 2 decimals;
+    }
+    r is loan.yearly_rate / 12;
+    answer round loan.amount * r / (1 - (1 + r) ^ -loan.months) to 2 decimals;
+}
+
+shared formula total_interest(loan as Loan) {
+    answer monthly_payment(loan) * loan.months - loan.amount;
+}
+
+test "a 30-year loan at 6%" {
+    home is Loan with amount 200_000 USD, yearly_rate 6%, months 360;
+    expect monthly_payment(home) == 1199.10 USD;
+}
+
+test "no interest" {
+    car is Loan with amount 12_000 EUR, yearly_rate 0%, months 48;
+    expect monthly_payment(car) == 250 EUR;
+    expect total_interest(car) == 0 EUR;
+}

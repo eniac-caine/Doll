@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.4)
+# Doll type and run-time rules (version 0.5)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -243,6 +243,9 @@ These rules are checked when a program is loaded, before the kinds.
   - `random with seed` and `next … from` without `use random`, and `standard deviation of`,
     `variance of`, `range of` and `quartiles of` without `use stats`.
 - Names in different files never clash: each file's private names are its own.
+- A name without quotes that isn't a standard module is a **package** from the
+  package's `doll.toml`: `use loan_tools;` brings in what its `lib.doll` shares
+  ([packages.md](packages.md)). The same forms and problems apply.
 
 ## 18. Library functions
 
@@ -299,7 +302,29 @@ Sizes are checked when the program runs, and a mismatch names both sizes.
 | `difference of x`, `cumulative total of x` | changes (one fewer item) and running totals |
 | `lag x by n` | `x` shifted by `n`; the first `n` items are `missing` |
 
-## 20. Running (`doll run` and `doll build`)
+## 20. Reading data
+
+`read from FILE as KIND` reads a table of data (how cells are read is in
+[packages.md](packages.md) §2).
+
+| Phrase | Kind | Can fail |
+|---|---|---|
+| `read from f as R in C` (`R` a record) | `list of R`, its money in `C` | Yes |
+| `read from f as K [in C] column "…"` (`K` one kind) | `list of K` | Yes |
+
+- `f` must be text. When it is written out, its ending must be one Doll reads (`.csv`,
+  `.tsv`, `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.db`, `.sqlite`, `.sqlite3`), and
+  `sheet` goes only with spreadsheets, `table` and `query` only with databases.
+- Every field of `R`, and `K` itself, must be a kind a cell can hold: a number kind,
+  money, `percent`, `text`, `yes_no`, `date`, a choice, or one of these `or missing`.
+- Money needs its currency: `in C` is required when `R` or `K` holds money, and a
+  problem otherwise.
+- `column` goes only with a single kind.
+- Like a formula that can fail, reading needs `or else` or `or stop` straight away.
+- A formula can't read data, and neither can a file that other files use (§17): using a
+  file never runs anything.
+
+## 21. Running (`doll run` and `doll build`)
 
 The interpreter (`crates/doll-run`) runs programs that passed the checks above. A program
 made by `doll build` uses the same interpreter, so it always gives the same results.

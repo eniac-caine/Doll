@@ -1,4 +1,4 @@
-# Doll standard library (version 0.4)
+# Doll standard library (version 0.5)
 
 This is the exact reference for Doll's built-in functions and standard library modules:
 what each function takes, what it gives, and how it calculates. The design behind them is

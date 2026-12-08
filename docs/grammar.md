@@ -1,6 +1,6 @@
-# Doll grammar: version 0.4
+# Doll grammar: version 0.5
 
-This document defines exactly which programs version 0.4 accepts. It is the reference for
+This document defines exactly which programs version 0.5 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -289,7 +289,7 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "is" "business" "day" primary
        | "random" "with" "seed" primary
        | "next" ( "normal" | "uniform" ) "from" NAME
-       | calculus | matrix_phrase | signal ;
+       | calculus | matrix_phrase | signal | read ;
 
 calculus = [ "second" ] "derivative" "of" sum "by" NAME "at" sum
          | "gradient" "of" sum "by" NAME { "," NAME } "at" sum { "," sum }
@@ -317,6 +317,16 @@ signal = ( "convolve" | "correlate" ) sum "with" sum [ "keeping" "size" ]
        | "lag" sum "by" primary ;
 ```
 
+```
+read = "read" "from" primary "as" type { read_option } ;
+read_option = "in" CURRENCY
+            | ( "sheet" | "table" | "query" ) TEXT
+            | "column" TEXT ;
+```
+
+- `read from` starts the phrase only when `from` follows `read`, so `read` stays an
+  ordinary name. The options may come in any order; each at most once, and only one of
+  `sheet`, `table` and `query`. Its meaning is in [packages.md](packages.md) §2.
 - The variable after `by` is a new name, used only inside the phrase's calculation.
 - In `solve a with v`, `convolve a with b`, and `exponential average of x with weight w`,
   `name with` doesn't make a record.

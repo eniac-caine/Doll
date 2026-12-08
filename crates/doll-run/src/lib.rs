@@ -8,6 +8,7 @@
 
 pub mod approx;
 mod calculus;
+mod data;
 pub mod dates;
 pub mod decimal;
 pub mod hp;
@@ -29,14 +30,28 @@ use doll_syntax::{Diagnostic, Span};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 type R<T> = Result<T, Diagnostic>;
 
+/// How a program runs.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// The folder that `read from` paths start from, together with the folder of the
+    /// file that reads. Empty means the current folder.
+    pub data_dir: PathBuf,
+}
+
 /// Runs a program that parsed and passed the type checker, writing what it shows to
 /// `out`. Stops at the first problem.
 pub fn run(program: &Program, out: &mut dyn Write) -> R<()> {
-    let mut interp = Interp::new(program, out);
+    run_with(program, out, &Options::default())
+}
+
+/// Runs a program with `options`.
+pub fn run_with(program: &Program, out: &mut dyn Write, options: &Options) -> R<()> {
+    let mut interp = Interp::new(program, out, options);
     interp.statements(&program.statements).map_err(untag)?;
     Ok(())
 }
@@ -52,8 +67,13 @@ pub struct TestResult {
 /// Runs a program's tests. The program's own statements run first, without showing
 /// anything, so tests can use its values; then each test runs on its own.
 pub fn run_tests(program: &Program) -> R<Vec<TestResult>> {
+    run_tests_with(program, &Options::default())
+}
+
+/// Runs a program's tests with `options`.
+pub fn run_tests_with(program: &Program, options: &Options) -> R<Vec<TestResult>> {
     let mut sink = std::io::sink();
-    let mut interp = Interp::new(program, &mut sink);
+    let mut interp = Interp::new(program, &mut sink, options);
     interp.statements(&program.statements).map_err(untag)?;
     let mut results = Vec::new();
     for stmt in &program.statements {
@@ -78,11 +98,13 @@ fn untag(mut d: Diagnostic) -> Diagnostic {
 }
 
 impl<'p, 'o> Interp<'p, 'o> {
-    fn new(program: &'p Program, out: &'o mut dyn Write) -> Interp<'p, 'o> {
+    fn new(program: &'p Program, out: &'o mut dyn Write, options: &Options) -> Interp<'p, 'o> {
         let mut interp = Interp {
             formulas: HashMap::new(),
             records: HashMap::new(),
             options: HashSet::new(),
+            choices: HashMap::new(),
+            data_dir: options.data_dir.clone(),
             scopes: vec![HashMap::new()],
             out,
             today: dates::today(),
@@ -101,10 +123,14 @@ impl<'p, 'o> Interp<'p, 'o> {
                         .entry(name.text.as_str())
                         .or_insert(fields.as_slice());
                 }
-                StmtKind::Choice { options, .. } => {
+                StmtKind::Choice { name, options } => {
                     interp
                         .options
                         .extend(options.iter().map(|o| o.text.as_str()));
+                    interp
+                        .choices
+                        .entry(name.text.as_str())
+                        .or_insert(options.as_slice());
                 }
                 _ => {}
             }
@@ -129,6 +155,10 @@ struct Interp<'p, 'o> {
     formulas: HashMap<&'p str, (&'p [Param], &'p Block)>,
     records: HashMap<&'p str, &'p [Field]>,
     options: HashSet<&'p str>,
+    /// Each choice and its options, for reading options from data.
+    choices: HashMap<&'p str, &'p [Name]>,
+    /// Where `read from` paths start.
+    data_dir: PathBuf,
     scopes: Vec<HashMap<&'p str, Slot>>,
     out: &'o mut dyn Write,
     /// The date the program started, so `today` is the same throughout one run.
@@ -931,6 +961,7 @@ impl<'p> Interp<'p, '_> {
             ExprKind::Matrix(rows) => self.matrix_literal(rows)?,
             ExprKind::MatrixOp { op, args } => self.matrix_op(*op, args, span)?,
             ExprKind::Signal { op, args } => self.signal(*op, args, span)?,
+            ExprKind::Read(r) => self.read_data(r, span)?,
             ExprKind::NextRandom {
                 distribution,
                 generator,
@@ -969,6 +1000,9 @@ impl<'p> Interp<'p, '_> {
                         ExprKind::Optimise { maximise: true, .. } => "`maximise`".into(),
                         ExprKind::Optimise { .. } => "`minimise`".into(),
                         ExprKind::MatrixOp { op, .. } => format!("`{}`", op.word()),
+                        ExprKind::Read(_) => {
+                            return Err(problem(format!("The data can't be read. {reason}"), span));
+                        }
                         _ => "A formula".into(),
                     };
                     return Err(problem(format!("{who} failed: {reason}"), span));

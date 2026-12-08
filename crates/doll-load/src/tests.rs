@@ -295,3 +295,92 @@ fn modules_for_04_phrases() {
         "`rate` already means something brought in from a.doll.",
     );
 }
+
+fn packages(list: &[(&str, &[(&str, &str)])]) -> Packages {
+    Packages {
+        roots: list
+            .iter()
+            .map(|(dir, deps)| PackageRoot {
+                dir: dir.to_string(),
+                deps: deps
+                    .iter()
+                    .map(|(n, d)| (n.to_string(), d.to_string()))
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn package_problems(list: &[(&str, &str)], pkgs: &Packages) -> Vec<String> {
+    let f = files(list);
+    load_with(list[0].0, &f, pkgs)
+        .expect("main file exists")
+        .check()
+        .into_iter()
+        .map(|d| match d.help {
+            Some(h) => format!("{} | {h}", d.message),
+            None => d.message,
+        })
+        .collect()
+}
+
+#[test]
+fn packages_are_used_like_modules() {
+    let pkgs = packages(&[
+        ("app", &[("loans", "../loans")]),
+        ("../loans", &[("rates", "../loans/vendor/rates")]),
+        ("../loans/vendor/rates", &[]),
+    ]);
+    let program = [
+        (
+            "app/main.doll",
+            "use loans; use loans as l; use monthly_payment as pay from loans;
+             home is Loan with amount 200_000 USD, yearly_rate 6%, months 360;
+             show monthly_payment(home), l.monthly_payment(home), pay(home), l.base;",
+        ),
+        (
+            "../loans/lib.doll",
+            &*format!(
+                "use rates; use \"helpers.doll\";\n{LOANS}\nshared base is rates_base + bump;"
+            ),
+        ),
+        ("../loans/helpers.doll", "shared bump is 1%;"),
+        ("../loans/vendor/rates/lib.doll", "shared rates_base is 4%;"),
+    ];
+    let p = package_problems(&program, &pkgs);
+    assert!(p.is_empty(), "{p:#?}");
+
+    // A package's own dependencies aren't visible to the program that uses it.
+    let p = package_problems(
+        &[
+            ("app/main.doll", "use rates; show rates_base;"),
+            ("../loans/vendor/rates/lib.doll", "shared rates_base is 4%;"),
+        ],
+        &pkgs,
+    );
+    assert!(
+        p[0].contains("There's no standard module or package called `rates`"),
+        "{p:#?}"
+    );
+
+    // A package without lib.doll.
+    let p = package_problems(&[("app/main.doll", "use loans;")], &pkgs);
+    assert!(
+        p[0].contains("Can't use package `loans`: its lib.doll can't be read"),
+        "{p:#?}"
+    );
+}
+
+#[test]
+fn used_files_never_read_data() {
+    one(
+        &[
+            ("main.doll", "use \"data.doll\"; show count of xs;"),
+            (
+                "data.doll",
+                "shared xs are read from \"x.csv\" as decimal or stop;",
+            ),
+        ],
+        "A file that other files use can't read data",
+    );
+}

@@ -626,3 +626,60 @@ fn signals() {
         "works on numbers, money and percentages, but this is a list of amounts in USD that might be missing",
     );
 }
+
+#[test]
+fn reading_data() {
+    let sale = "choice Status is open, closed;
+        record Sale { region as text; amount as money with 2 decimals; rate as percent;
+                      due as date; status as Status; note as text or missing; }
+";
+    ok(&format!(
+        "{sale}sales are read from \"sales.csv\" as Sale in USD or stop;
+         for each s in sales {{ show s.amount + 1 USD; }}"
+    ));
+    ok(
+        "xs are read from \"x.xlsx\" as decimal column \"a\" sheet \"s\" or stop; show total of xs;",
+    );
+    ok("ms are read from \"x.db\" as money in EUR table \"t\" or stop; show total of ms;");
+    ok("f is \"x.csv\"; ds are read from f as date or stop; show count of ds;");
+    one(
+        &format!("{sale}s are read from \"sales.csv\" as Sale in USD;"),
+        "Reading data can fail, but nothing here says what to do if it does.",
+    );
+    one(
+        &format!("{sale}s are read from \"sales.csv\" as Sale or stop;"),
+        "`Sale` holds money, so say which currency it's in. | `as Sale in USD`",
+    );
+    one(
+        "xs are read from \"x.csv\" as money column \"a\" or stop;",
+        "Say which currency this money is in.",
+    );
+    one(
+        "xs are read from \"x.csv\" as decimal in USD or stop;",
+        "Decimal numbers need no currency.",
+    );
+    one(
+        "xs are read from \"x.json\" as decimal or stop;",
+        "Doll can't read \"x.json\": it reads CSV, Excel and SQLite files.",
+    );
+    one(
+        "xs are read from \"x.csv\" as decimal sheet \"a\" or stop;",
+        "A .csv file has no sheet.",
+    );
+    one(
+        "xs are read from 5 as decimal or stop;",
+        "The file to read must be text",
+    );
+    one(
+        "record R { items as list of decimal; } xs are read from \"x.csv\" as R or stop;",
+        "Field `items` of `R` is a list of decimal numbers, which a cell of data can't hold.",
+    );
+    one(
+        "record R { n as decimal; } xs are read from \"x.csv\" as R column \"n\" or stop;",
+        "`R` is a record, so each column fills the field with its name",
+    );
+    one(
+        "formula load(f as text) { answer read from f as decimal or stop; }",
+        "A formula can't read data",
+    );
+}

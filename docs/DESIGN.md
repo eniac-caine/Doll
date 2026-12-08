@@ -960,8 +960,8 @@ bank_holidays = "2.1"
 ```
 
 ```
-doll new loan_tools          # create a package
-doll add bank_holidays       # add a dependency
+doll new loan_tools                            # create a package
+doll add bank_holidays --git <url> --tag v2.1  # add a dependency
 doll build                   # fetch, check and build everything
 ```
 
@@ -1368,7 +1368,7 @@ The compiler is written in Rust and uses an LLVM backend. MIT licence, hosted on
 | **0.2** ✓ | Records, choices, `with N decimals`, `missing`, `fail`; `doll build` to standalone programs that carry the checked program and the Doll runtime |
 | **0.3** ✓ | Modules (`use`, `shared`, `as`), dates, `test` and `doll test`; standard library: `maths` (including trigonometry), `stats`, `random`, `finance` |
 | **0.4** ✓ | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
-| 0.5 | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`; reading Excel, CSV and database data: `sales are read from "sales.xlsx";` |
+| **0.5** ✓ | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`, `doll update`; reading CSV, Excel and SQLite data: `sales are read from "sales.xlsx" as Sale in USD or stop;` ([packages.md](packages.md)) |
 | 0.6 | `doll build` compiles to native code through LLVM; parallel work (`for each loan in loans at the same time`), safe by design; `realtime` formulas |
 | 0.7 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
 | Later | Public package registry, optimisation with several variables, complex numbers and a public FFT |

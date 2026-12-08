@@ -169,6 +169,11 @@ impl<'u> Renamer<'u> {
             modules: HashSet::new(),
             in_formula: false,
             depth: 0,
+            folder: match unit.name.rfind('/') {
+                Some(i) => unit.name[..i].to_string(),
+                None => String::new(),
+            },
+            is_main: unit.kind == UnitKind::Main,
             exports: &self.exports,
             units: self.units,
             diags,
@@ -257,6 +262,10 @@ struct Ctx<'a, 'd> {
     in_formula: bool,
     /// 0 at the top level of the file.
     depth: usize,
+    /// The folder of this file, for `read from`.
+    folder: String,
+    /// Whether this is the file being run.
+    is_main: bool,
     exports: &'a [HashMap<String, Item>],
     units: &'a [Unit],
     diags: &'d mut Vec<Diagnostic>,
@@ -764,6 +773,20 @@ impl Ctx<'_, '_> {
                 for a in args {
                     self.expr(a);
                 }
+            }
+            ExprKind::Read(r) => {
+                if !self.is_main {
+                    self.diags.push(
+                        Diagnostic::new(
+                            "A file that other files use can't read data: using a file never runs anything.",
+                            span,
+                        )
+                        .with_help("read the data in the file you run, and pass it to formulas as an input"),
+                    );
+                }
+                r.folder = self.folder.clone();
+                self.expr(&mut r.path);
+                self.ty(&mut r.ty);
             }
             ExprKind::Number(_)
             | ExprKind::Money { .. }

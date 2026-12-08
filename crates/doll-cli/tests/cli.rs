@@ -1,4 +1,4 @@
-//! The `doll` command end to end: `run`, `check` and `build`.
+//! The `doll` command end to end: `run`, `check`, `test`, `build` and packages.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -173,4 +173,166 @@ fn build_carries_every_file_of_the_program() {
         .output()
         .expect("run the built program");
     assert_eq!(text(&run.stdout), "118.00 INR\n", "{}", text(&run.stderr));
+}
+
+/// Runs doll in folder `dir`.
+fn doll_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(DOLL)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run doll")
+}
+
+fn succeeds(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    text(&out.stdout)
+}
+
+#[test]
+fn packages_from_folders() {
+    let dir = Scratch::new("packages");
+    succeeds(&doll_in(&dir.0, &["new", "loan_tools"]));
+    succeeds(&doll_in(&dir.0, &["new", "loan_app"]));
+    let app = dir.0.join("loan_app");
+    // A new package runs and tests with no file named.
+    assert_eq!(
+        succeeds(&doll_in(&app, &["run"])),
+        "Monthly payment: 1199.10 USD\n"
+    );
+    assert!(succeeds(&doll_in(&app, &["test"])).contains("✓ a 30-year loan"));
+
+    std::fs::write(
+        app.join("main.doll"),
+        "use loan_tools as tools;\nshow tools.monthly_payment(100_000 USD, 5%, 360);\n",
+    )
+    .unwrap();
+    let out = doll_in(&app, &["run"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("add it with `doll add loan_tools"));
+
+    let added = succeeds(&doll_in(
+        &app,
+        &["add", "loan_tools", "--path", "../loan_tools"],
+    ));
+    assert!(added.contains("Added `loan_tools`"), "{added}");
+    let lock = std::fs::read_to_string(app.join("doll.lock")).unwrap();
+    assert!(lock.contains("source = \"path+../loan_tools\""), "{lock}");
+    assert_eq!(succeeds(&doll_in(&app, &["run"])), "536.82 USD\n");
+    // From another folder, with the file named.
+    assert_eq!(
+        succeeds(&doll_in(&dir.0, &["run", "loan_app/main.doll"])),
+        "536.82 USD\n"
+    );
+    assert!(succeeds(&doll_in(&dir.0, &["check", "loan_app/main.doll"])).contains("No problems"));
+
+    // A dependency that isn't a package leaves doll.toml as it was.
+    let before = std::fs::read_to_string(app.join("doll.toml")).unwrap();
+    let out = doll_in(&app, &["add", "nothing", "--path", "../nowhere"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("doll.toml is unchanged"));
+    assert_eq!(
+        std::fs::read_to_string(app.join("doll.toml")).unwrap(),
+        before
+    );
+
+    // A built program carries its packages and reads data next to itself.
+    std::fs::write(
+        app.join("main.doll"),
+        "use loan_tools as tools;\n\
+         amounts are read from \"loans.csv\" as money in USD or stop;\n\
+         for each a in amounts { show tools.monthly_payment(a, 5%, 360); }\n",
+    )
+    .unwrap();
+    succeeds(&doll_in(&app, &["build", "--output", "../dist/loans.exe"]));
+    std::fs::write(dir.0.join("dist/loans.csv"), "amount\n100000\n").unwrap();
+    let built = Command::new(dir.0.join("dist/loans.exe"))
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(succeeds(&built), "536.82 USD\n");
+}
+
+#[test]
+fn package_commands_need_a_package() {
+    let dir = Scratch::new("no-package");
+    let out = doll_in(&dir.0, &["run"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("needs a file"));
+    let out = doll_in(&dir.0, &["add", "x", "--path", "y"]);
+    assert!(text(&out.stderr).contains("works inside a package"));
+    let out = doll_in(&dir.0, &["new", "Bad-Name"]);
+    assert!(text(&out.stderr).contains("can't be a package name"));
+    let out = doll_in(&dir.0, &["new", "finance"]);
+    assert!(text(&out.stderr).contains("standard library module"));
+}
+
+fn git(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Doll",
+            "-c",
+            "user.email=doll@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn packages_from_git() {
+    let dir = Scratch::new("git-packages");
+    if !git(&dir.0, &["--version"]) {
+        eprintln!("git isn't installed; skipping");
+        return;
+    }
+    succeeds(&doll_in(&dir.0, &["new", "rates"]));
+    let rates = dir.0.join("rates");
+    std::fs::write(rates.join("lib.doll"), "shared base_rate is 4%;\n").unwrap();
+    assert!(git(&rates, &["init", "--quiet"]));
+    assert!(git(&rates, &["add", "."]));
+    assert!(git(&rates, &["commit", "--quiet", "-m", "first"]));
+    assert!(git(&rates, &["tag", "v1"]));
+
+    succeeds(&doll_in(&dir.0, &["new", "app"]));
+    let app = dir.0.join("app");
+    std::fs::write(app.join("main.doll"), "use rates;\nshow base_rate;\n").unwrap();
+    succeeds(&doll_in(
+        &app,
+        &["add", "rates", "--git", "../rates", "--tag", "v1"],
+    ));
+    assert_eq!(succeeds(&doll_in(&app, &["run"])), "4%\n");
+    let lock = std::fs::read_to_string(app.join("doll.lock")).unwrap();
+    assert!(lock.contains("?tag=v1#"), "{lock}");
+
+    // New commits don't change a locked build until `doll update`.
+    std::fs::write(rates.join("lib.doll"), "shared base_rate is 5%;\n").unwrap();
+    assert!(git(&rates, &["commit", "--quiet", "-am", "second"]));
+    assert!(git(&rates, &["tag", "-f", "v1"]));
+    assert_eq!(succeeds(&doll_in(&app, &["run"])), "4%\n");
+    succeeds(&doll_in(&app, &["update"]));
+    assert_eq!(succeeds(&doll_in(&app, &["run"])), "5%\n");
+}
+
+#[test]
+fn the_example_package_runs() {
+    let app = examples().join("packages/loan_app");
+    let expected = std::fs::read_to_string(app.join("main.out"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(succeeds(&doll_in(&app, &["run"])), expected);
+    let tests = succeeds(&doll_in(&app, &["test"]));
+    assert!(tests.contains("2 tests passed"), "{tests}");
 }

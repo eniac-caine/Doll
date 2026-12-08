@@ -1,0 +1,15 @@
+[package]
+name = "doll-pkg"
+description = "Doll packages: doll.toml, doll.lock and fetching dependencies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doll-syntax = { path = "../doll-syntax" }
+toml_edit = "0.25.21"
+
+[lints]
+workspace = true

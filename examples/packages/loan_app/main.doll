@@ -1,0 +1,11 @@
+// main.doll of loan_app: a program that uses the loan_tools package.
+// doll.toml says where loan_tools is; run it here with `doll run`.
+
+use loan_tools;
+
+home is Loan with amount 250_000 USD, yearly_rate 5.5%, months 360;
+car is Loan with amount 30_000 USD, yearly_rate 0%, months 48;
+
+show "Home:", monthly_payment(home), "a month";       // 1419.47 USD
+show "Interest on the home:", total_interest(home);   // 261009.20 USD
+show "Car:", monthly_payment(car), "a month";         // 625.00 USD
