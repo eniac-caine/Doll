@@ -116,7 +116,12 @@ jobs:
           export PATH="$HOME/.doll/bin:$PATH"
           cd "$RUNNER_TEMP" && doll new hello && cd hello
           test "$(doll run)" = "1 + 1 = 2"
-          grep -F '.doll/bin' "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc" 2>/dev/null
+          # At least one shell start-up file now puts ~/.doll/bin on PATH.
+          found=0
+          for f in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+            if [ -f "$f" ] && grep -F '.doll/bin' "$f"; then found=1; fi
+          done
+          test "$found" = 1
       - name: Install with install.ps1 (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: powershell
