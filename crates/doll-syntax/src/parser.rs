@@ -2080,8 +2080,8 @@ impl<'a> Parser<'a> {
     /// `row 2 of m` (and not `row * 2`).
     fn of_follows_index(&self) -> bool {
         let mut depth = 0usize;
-        for i in self.pos + 1..self.tokens.len() {
-            match &self.tokens[i].kind {
+        for t in &self.tokens[self.pos + 1..] {
+            match &t.kind {
                 T::LParen => depth += 1,
                 T::RParen => depth = depth.saturating_sub(1),
                 T::Keyword(K::Of) if depth == 0 => return true,
@@ -2095,8 +2095,7 @@ impl<'a> Parser<'a> {
     /// Whether `by` follows the next value, as in `lag prices by 1`.
     fn lag_follows(&self) -> bool {
         let mut depth = 0usize;
-        for i in self.pos + 1..self.tokens.len() {
-            let t = &self.tokens[i];
+        for t in &self.tokens[self.pos + 1..] {
             match &t.kind {
                 T::LParen => depth += 1,
                 T::RParen => depth = depth.saturating_sub(1),
