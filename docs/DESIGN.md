@@ -695,7 +695,7 @@ d is degrees(angle);                  // 45
 | Powers and logs | `cbrt`, `root(x, n)`, `ln`, `log10`, `log2`, `exp` |
 | Whole numbers | `factorial`, `choose(n, k)`, `gcd`, `lcm` |
 | Rounding helpers | `floor`, `ceiling`, `truncate`, `sign` |
-| Special functions | `erf`, `erfc`, `gamma`, `beta`, `normal_cdf`, `normal_pdf`, `inverse_normal_cdf` |
+| Special functions | `erf`, `erfc`, `math_gamma`, `beta`, `normal_cdf`, `normal_pdf`, `inverse_normal_cdf` |
 
 Inputs outside a function's domain, such as `sqrt(-1)` or `log(0)`, stop the program with a
 plain-English message. Use `or else` to supply a fallback instead.
@@ -872,7 +872,7 @@ internally for speed. Spectral analysis (a public FFT, which needs complex numbe
 |---|---|
 | Loans and investments | `pmt`, `pv`, `fv`, `npv`, `irr`, `xnpv`, `xirr`, `compound`, `amortisation` |
 | Fixed income | `bond_price`, `bond_yield`, `duration`, `convexity`, `accrued_interest` |
-| Derivatives | `black_scholes`, `delta`, `gamma`, `vega`, `theta`, `rho`, `implied_volatility` |
+| Derivatives | `black_scholes`, `delta`, `finance_gamma`, `vega`, `theta`, `rho`, `implied_volatility` |
 | Risk | `returns`, `volatility`, `drawdown`, `sharpe`, `value_at_risk` |
 
 Each function's exact definition and conventions (such as the first cash flow of `npv`

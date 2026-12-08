@@ -117,7 +117,7 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
         ("maths", "choose" | "gcd" | "lcm") => sig(&[A::Whole, A::Whole], Res::Whole),
         ("maths", "floor" | "ceiling" | "truncate") => sig(&[A::Real], Res::First),
         ("maths", "sign") => sig(&[A::Real], Res::Whole),
-        ("maths", "gamma") => sig(&[A::ApproxReal], Res::Approx),
+        ("maths", "math_gamma") => sig(&[A::ApproxReal], Res::Approx),
         ("maths", "beta") => sig(&[A::ApproxReal, A::ApproxReal], Res::Approx),
         // stats
         ("stats", "percentile") => sig(&[A::Amounts, A::Percent], Res::Item),
@@ -143,7 +143,7 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
             sig(&[A::Money, A::Percent, A::Date, A::Date], Res::Money)
         }
         ("finance", "black_scholes" | "vega" | "theta" | "rho") => sig(OPTION, Res::Money),
-        ("finance", "delta" | "gamma") => sig(OPTION, Res::Decimal),
+        ("finance", "delta" | "finance_gamma") => sig(OPTION, Res::Decimal),
         ("finance", "implied_volatility") => may_fail(
             &[
                 A::OptionKind,

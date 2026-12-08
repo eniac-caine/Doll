@@ -234,13 +234,10 @@ fn standard_modules() {
         "main.doll",
         "use stats; xs are 1, 2, 3; show standard deviation of xs, median of xs;",
     )]);
-    one(
-        &[("main.doll", "use maths; use finance;")],
-        "`gamma` is brought in from both module `maths` and module `finance`.",
-    );
+    // The gamma function and option gamma have their own names, so both modules fit.
     ok(&[(
         "main.doll",
-        "use maths; use black_scholes, call from finance; show gamma(5);",
+        "use maths; use finance; show math_gamma(5 as approximate);",
     )]);
 }
 

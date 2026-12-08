@@ -283,7 +283,7 @@ checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
 name = "doll-cli"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "doll-load",
  "doll-pkg",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "doll-data"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "calamine",
  "rusqlite",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "doll-load"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "doll-syntax",
  "doll-types",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "doll-native"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "doll-pkg"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "doll-syntax",
  "toml_edit",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "doll-run"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "doll-data",
  "doll-load",
@@ -348,11 +348,11 @@ dependencies = [
 
 [[package]]
 name = "doll-syntax"
-version = "0.1.0"
+version = "0.6.0"
 
 [[package]]
 name = "doll-types"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "doll-syntax",
 ]

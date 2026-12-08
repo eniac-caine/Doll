@@ -262,11 +262,18 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf, String> {
         ),
         (
             MAIN,
-            "// main.doll: the program `doll run` runs in this package.\n\
-             use \"lib.doll\";\n\
-             \n\
-             show \"Monthly payment:\", monthly_payment(200_000 USD, 6%, 360);\n"
-                .to_string(),
+            [
+                "// main.doll: your program. Run it with `doll run`.",
+                "",
+                "show \"1 + 1 =\", 1 + 1;",
+                "",
+                "// `doll test` runs the tests.",
+                "test \"adding works\" {",
+                "    expect 1 + 1 == 2;",
+                "}",
+                "",
+            ]
+            .join("\n"),
         ),
         (".gitignore", ".doll/\n".to_string()),
     ];

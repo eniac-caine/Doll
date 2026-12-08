@@ -80,10 +80,10 @@ can't be raised to a power with a fraction.
 | `erf`, `erfc` | a number | the error function and its complement |
 | `normal_cdf(x)`, `normal_pdf(x)` | a number | the standard normal distribution |
 | `inverse_normal_cdf(p)` | a probability between 0 and 1 | the `x` with `normal_cdf(x) == p` |
-| `gamma(x)` | an approximate number (not 0 or a negative whole number) | an approximate number |
+| `math_gamma(x)` | an approximate number (not 0 or a negative whole number) | an approximate number |
 | `beta(a, b)` | two approximate numbers above zero | an approximate number |
 
-`gamma` and `beta` work on `approximate` numbers in 0.3: write `gamma(x as approximate)`.
+`math_gamma` and `beta` work on `approximate` numbers in 0.3: write `math_gamma(x as approximate)`.
 
 ## Module `stats`
 
@@ -176,7 +176,7 @@ compounded yearly rate, `volatility` a yearly volatility and `years` the time to
 |---|---|
 | `black_scholes(kind, spot, strike, rate, volatility, years)` | the Black–Scholes price |
 | `delta(…)` | the change in price for a change of 1 in the spot price |
-| `gamma(…)` | the change in delta for a change of 1 in the spot price |
+| `finance_gamma(…)` | the change in delta for a change of 1 in the spot price |
 | `vega(…)` | the change in price for **1 percentage point** of volatility |
 | `theta(…)` | the change in price over **one calendar day** (1/365 of a year) |
 | `rho(…)` | the change in price for **1 percentage point** of the rate |
@@ -192,9 +192,8 @@ compounded yearly rate, `volatility` a yearly volatility and `years` the time to
 | `sharpe(returns, risk_free)` | (average return − risk-free rate) / volatility, per period |
 | `value_at_risk(returns, confidence)` | historical value at risk: the loss at the (1 − confidence) percentile of the returns, as a positive percentage (0% if that return is a gain) |
 
-`gamma` is in both `maths` (the gamma function) and `finance` (option gamma). Using both
-whole modules is a problem Doll reports; bring in only the names you need:
-`use black_scholes, call from finance;`.
+The gamma function is `math_gamma` and option gamma is `finance_gamma` (until 0.6 both
+were called `gamma`), so `use maths;` and `use finance;` work together.
 
 ## Module `matrix`
 

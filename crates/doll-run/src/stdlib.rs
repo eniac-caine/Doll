@@ -462,10 +462,10 @@ fn maths(name: &str, a: &[Value]) -> L<Value> {
                 }
             }
         })),
-        "gamma" => {
+        "math_gamma" => {
             let x = to_f(num(first)?);
             if x <= 0.0 && x.fract() == 0.0 {
-                return Err(format!("`gamma` has no answer for {x}."));
+                return Err(format!("`math_gamma` has no answer for {x}."));
             }
             finite(name, libm::tgamma(x), x)
         }
@@ -1088,7 +1088,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             )?;
             Ok(Value::Money(v, c))
         }
-        "black_scholes" | "delta" | "gamma" | "vega" | "theta" | "rho" => {
+        "black_scholes" | "delta" | "finance_gamma" | "vega" | "theta" | "rho" => {
             let (b, c) = black_scholes(a)?;
             let n = |x: Dec| math(hp::normal_cdf(x));
             let pdf = math(hp::normal_pdf(b.d1))?;
@@ -1100,7 +1100,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                 } else {
                     arith(n(b.d1)?.checked_sub(one()))?
                 }),
-                "gamma" => Value::Decimal(arith(pdf.checked_div(arith(
+                "finance_gamma" => Value::Decimal(arith(pdf.checked_div(arith(
                     arith(b.s.checked_mul(b.sigma))?.checked_mul(b.root_t),
                 )?))?),
                 // Per percentage point of volatility.

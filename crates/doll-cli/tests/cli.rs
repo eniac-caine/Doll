@@ -201,11 +201,8 @@ fn packages_from_folders() {
     succeeds(&doll_in(&dir.0, &["new", "loan_app"]));
     let app = dir.0.join("loan_app");
     // A new package runs and tests with no file named.
-    assert_eq!(
-        succeeds(&doll_in(&app, &["run"])),
-        "Monthly payment: 1199.10 USD\n"
-    );
-    assert!(succeeds(&doll_in(&app, &["test"])).contains("✓ a 30-year loan"));
+    assert_eq!(succeeds(&doll_in(&app, &["run"])), "1 + 1 = 2\n");
+    assert!(succeeds(&doll_in(&app, &["test"])).contains("✓ adding works"));
 
     std::fs::write(
         app.join("main.doll"),
@@ -355,4 +352,30 @@ fn native_code_and_the_interpreter_agree() {
     );
     let run = Command::new(&out).output().unwrap();
     assert_eq!(succeeds(&run), native);
+}
+
+#[test]
+fn doll_on_its_own_welcomes() {
+    for args in [&[][..], &["welcome"][..]] {
+        let out = succeeds(&doll(args));
+        assert!(out.contains("D   O   L   L"), "{out}");
+        assert!(out.contains(&format!("Welcome to Doll {}", env!("CARGO_PKG_VERSION"))));
+        assert!(out.contains("doll new hello"));
+        assert!(out.contains("prints   1 + 1 = 2"));
+    }
+    assert!(succeeds(&doll(&["upgrade"])).contains("install.sh"));
+    assert!(succeeds(&doll(&["help"])).starts_with("Usage: doll"));
+}
+
+#[test]
+fn the_welcome_examples_do_what_it_says() {
+    let dir = Scratch::new("welcome-examples");
+    let file = dir.file(
+        "try.doll",
+        "show \"1 + 1 =\", 1 + 1;\nprice is 19.99 USD;\nshow \"Three cost\", price * 3;\nshow 0.1 + 0.2;\n",
+    );
+    assert_eq!(
+        succeeds(&doll(&["run", file.to_str().unwrap()])),
+        "1 + 1 = 2\nThree cost 59.97 USD\n0.3\n"
+    );
 }

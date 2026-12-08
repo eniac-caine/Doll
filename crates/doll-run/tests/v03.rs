@@ -133,7 +133,7 @@ fn maths_module() {
         1.959963984540054,
         1e-14,
     );
-    close("use maths; show gamma(5);", 24.0, 1e-12);
+    close("use maths; show math_gamma(5);", 24.0, 1e-12);
     close(
         "use maths; x is 0.5 as approximate; show sin(x);",
         0.479425538604203,

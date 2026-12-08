@@ -35,8 +35,36 @@ show "Total:", total;     // Total: 64.77 USD
 
 ---
 
+## Install
+
+**macOS and Linux:**
+
+```
+curl -fsSL https://raw.githubusercontent.com/eniac-caine/Doll/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```
+irm https://raw.githubusercontent.com/eniac-caine/Doll/main/install.ps1 | iex
+```
+
+Then make and run your first program:
+
+```
+doll new hello
+cd hello
+doll run          # 1 + 1 = 2
+```
+
+Nothing else is needed: no Rust and no C compiler. The
+[Getting started guide](docs/getting-started.md) goes on from there.
+
+---
+
 ## Contents
 
+- [Install](#install)
 - [The language at a glance](#the-language-at-a-glance)
 - [Program structure](#program-structure)
 - [Values and names](#values-and-names)
@@ -344,7 +372,7 @@ d is degrees(angle);              // 45
 ```
 
 `sin` `cos` `tan` `asin` `acos` `atan` `atan2`, hyperbolic functions, `ln` `log10` `exp` `root`,
-`factorial` `choose` `gcd`, `erf` `gamma` `normal_cdf` `inverse_normal_cdf` and more. For
+`factorial` `choose` `gcd`, `erf` `math_gamma` `normal_cdf` `inverse_normal_cdf` and more. For
 `decimal` values, results are correctly rounded to 34 digits.
 
 **Calculus.** `by` names the variable. Any calculation works, including calls to your own formulas.

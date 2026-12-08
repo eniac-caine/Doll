@@ -22,6 +22,8 @@ Commands:
            `doll add rates --path ../rates`
            `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`
   update   Move Git dependencies to their latest commits and rewrite doll.lock
+  welcome  Show the welcome and how to start
+  upgrade  Show how to move to the newest Doll
   tokens   Show how Doll splits a file into tokens
   help     Show this message
   version  Show the Doll version
@@ -66,8 +68,16 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let file = args.get(1).map(String::as_str);
     match args.first().map(String::as_str) {
-        None | Some("help" | "--help" | "-h") => {
+        None | Some("welcome") => {
+            welcome();
+            ExitCode::SUCCESS
+        }
+        Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Some("upgrade") => {
+            upgrade();
             ExitCode::SUCCESS
         }
         Some("version" | "--version" | "-V") => {
@@ -337,6 +347,64 @@ fn update() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Doll's emblem: a gold bar with two ribbons.
+const LOGO: &str = include_str!("logo.txt");
+
+/// Where people learn Doll.
+const GUIDE: &str = "https://github.com/eniac-caine/Doll/blob/main/docs/getting-started.md";
+
+fn welcome() {
+    let version = env!("CARGO_PKG_VERSION");
+    print!(
+        "{LOGO}
+  Welcome to Doll {version}: the programming language for money.
+  Exact decimals, checked currencies, plain English.
+
+  Your first program
+  ------------------
+    doll new hello        make a project called hello
+    cd hello
+    doll run              prints   1 + 1 = 2
+
+  The program is in hello/main.doll:
+
+    show \"1 + 1 =\", 1 + 1;
+
+  Change it and run it again. Try these:
+
+    price is 19.99 USD;
+    show \"Three cost\", price * 3;     // Three cost 59.97 USD
+    show 0.1 + 0.2;                   // 0.3, exactly
+
+  Every day
+  ---------
+    doll run              run the program (or: doll run file.doll)
+    doll test             run its tests
+    doll check            find problems without running
+    doll build            make a program that runs without Doll
+    doll help             every command
+
+  Guide: {GUIDE}
+
+"
+    );
+}
+
+fn upgrade() {
+    println!(
+        "You have Doll {}. To move to the newest Doll, run the installer again:
+
+  macOS and Linux:
+    curl -fsSL https://raw.githubusercontent.com/eniac-caine/Doll/main/install.sh | sh
+
+  Windows (PowerShell):
+    irm https://raw.githubusercontent.com/eniac-caine/Doll/main/install.ps1 | iex
+
+It replaces this doll with the newest release and keeps your projects as they are.",
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 fn usage_error(message: &str) -> ExitCode {
