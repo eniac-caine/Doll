@@ -325,6 +325,8 @@ pub(crate) fn formula(
         g.b.seal_all_blocks();
         g.b.finalize();
     }
+    #[cfg(test)]
+    crate::tests::GENERATED.with(|g| g.borrow_mut().push(ctx.func.clone()));
     let id = jit
         .module
         .declare_function(&format!("doll_formula_{name}"), Linkage::Local, &sig)
@@ -465,13 +467,14 @@ impl Gen<'_, '_> {
     /// Goes to the interpreter unless `x` is a finite number, as the interpreter stops
     /// the program on results that aren't numbers or are infinite.
     fn finite(&mut self, x: Value) {
+        // |x| < infinity is false for infinities and for "not a number". (Only ordered
+        // comparisons: every processor Cranelift supports has them.)
         let abs = self.b.ins().fabs(x);
         let inf = self.b.ins().f64const(f64::INFINITY);
-        let bad = self
-            .b
-            .ins()
-            .fcmp(FloatCC::UnorderedOrGreaterThanOrEqual, abs, inf);
-        self.fail_if(bad);
+        let ok = self.b.ins().fcmp(FloatCC::LessThan, abs, inf);
+        let next = self.b.create_block();
+        self.b.ins().brif(ok, next, &[], self.fail, &[]);
+        self.switch(next);
     }
 
     fn block(&mut self, b: &Block) -> G<()> {

@@ -16,6 +16,10 @@ cranelift-native = "0.121.2"
 doll-syntax = { path = "../doll-syntax" }
 libm = "0.2.16"
 
+[dev-dependencies]
+# Compiles the generated code for every processor Doll runs on, in tests on any one.
+cranelift-codegen = { version = "0.121.2", features = ["all-arch"] }
+
 # Machine code can only be called through `unsafe`; this crate allows it in one
 # documented place (src/jit.rs), and nowhere else in Doll.
 [lints.rust]

@@ -265,3 +265,6 @@ fn calls_in_expr(e: &Expr, out: &mut Vec<String>) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests;
