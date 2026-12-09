@@ -752,3 +752,31 @@ fn parallel_loops() {
         "xs are 1, 2; for each x in xs at the same time { n starts at 0; n becomes n + x; show n; }",
     );
 }
+
+#[test]
+fn facts_say_what_names_are_and_where_they_come_from() {
+    let src = "record Loan { amount as money; }\n\
+               formula pay(amount as money) { answer amount * 2; }\n\
+               price is 19.99 USD;\n\
+               total is pay(price);\n\
+               loan is Loan with amount 5 USD;\n";
+    let parsed = doll_syntax::parse(src);
+    let (problems, facts) = super::check_with_facts(&parsed.program, src, &[0]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let at = |needle: &str, nth: usize| {
+        let start = src.match_indices(needle).nth(nth).expect("in the text").0;
+        facts
+            .iter()
+            .find(|f| f.span.start == start)
+            .unwrap_or_else(|| panic!("no fact for {needle} #{nth}: {facts:#?}"))
+    };
+    let price_use = at("price", 1);
+    assert_eq!(price_use.description, "an amount in USD");
+    assert_eq!(price_use.defined_at.map(|s| s.start), src.find("price"));
+    let call = at("pay", 1);
+    assert_eq!(call.description, "a formula that gives an amount in USD");
+    assert_eq!(call.defined_at.map(|s| s.start), src.find("pay"));
+    assert!(at("Loan", 1).description.contains("`amount`"));
+    assert_eq!(at("total", 0).description, "an amount in USD");
+    assert_eq!(at("pay", 0).description, "formula `pay`");
+}

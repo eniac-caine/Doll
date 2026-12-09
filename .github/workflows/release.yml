@@ -48,6 +48,11 @@ jobs:
             echo "The tag is ${GITHUB_REF_NAME}, but Cargo.toml says version $version." >&2
             exit 1
           fi
+          extension=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' editors/vscode/package.json)
+          if [ "v$extension" != "${GITHUB_REF_NAME}" ]; then
+            echo "The tag is ${GITHUB_REF_NAME}, but the VS Code extension says version $extension." >&2
+            exit 1
+          fi
       - name: Build
         run: cargo build --release --locked -p doll-cli --target ${{ matrix.target }}
       - name: Try it
@@ -86,10 +91,39 @@ jobs:
           name: doll-${{ matrix.target }}
           path: dist/*
 
+  # The VS Code extension, packaged once for every platform.
+  vscode:
+    name: Build the VS Code extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Package
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run test:grammar
+          npm run package
+          mkdir -p ../../dist
+          mv doll.vsix ../../dist/doll-vscode.vsix
+          cd ../../dist
+          sha256sum doll-vscode.vsix > doll-vscode.vsix.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doll-vscode
+          path: dist/*
+
   # The installers, run the way people run them, against the builds just made.
   try-installers:
     name: Try the installer (${{ matrix.os }})
-    needs: build
+    needs: [build, vscode]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -112,7 +146,12 @@ jobs:
         shell: bash
         run: |
           export DOLL_DOWNLOAD_BASE="file://$PWD/builds"
-          sh install.sh
+          # A stand-in for VS Code's `code` command, to see the extension is added.
+          mkdir -p "$RUNNER_TEMP/fakebin"
+          printf '#!/bin/sh\necho "$@" >> "$RUNNER_TEMP/code-calls"\n' > "$RUNNER_TEMP/fakebin/code"
+          chmod +x "$RUNNER_TEMP/fakebin/code"
+          PATH="$RUNNER_TEMP/fakebin:$PATH" sh install.sh
+          grep -F -- '--install-extension' "$RUNNER_TEMP/code-calls"
           export PATH="$HOME/.doll/bin:$PATH"
           cd "$RUNNER_TEMP" && doll new hello && cd hello
           test "$(doll run)" = "1 + 1 = 2"
@@ -127,7 +166,13 @@ jobs:
         shell: powershell
         run: |
           $env:DOLL_DOWNLOAD_BASE = "file:///$((Resolve-Path builds).Path -replace '\\','/')"
+          # A stand-in for VS Code's `code` command, to see the extension is added.
+          $fake = Join-Path $env:RUNNER_TEMP 'fakebin'
+          New-Item -ItemType Directory -Force $fake | Out-Null
+          Set-Content -Path (Join-Path $fake 'code.cmd') -Value "@echo %* >> `"%RUNNER_TEMP%\code-calls`""
+          $env:Path = "$fake;$env:Path"
           Get-Content -Raw install.ps1 | Invoke-Expression
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\code-calls" -SimpleMatch '--install-extension' -Quiet)) { throw 'the extension was not added' }
           Set-Location $env:RUNNER_TEMP
           doll new hello
           Set-Location hello
@@ -167,9 +212,19 @@ jobs:
           irm https://raw.githubusercontent.com/${GH_REPO}/main/install.ps1 | iex
           \`\`\`
 
-          Then run \`doll\` for the welcome and your first program. Each file below has a
-          \`.sha256\` checksum, which the installers check.
+          Then run \`doll\` for the welcome and your first program. If VS Code is installed,
+          the installer adds the Doll extension too (\`doll-vscode.vsix\` below). Each file
+          below has a \`.sha256\` checksum, which the installers check.
           EOF
           gh release create "${GITHUB_REF_NAME}" builds/* \
             --title "Doll ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md
+      # The extension also goes to the VS Code Marketplace and Open VSX once their tokens
+      # are repository secrets (VSCE_PAT, OVSX_PAT). Until then it is on the release only.
+      - name: Publish the VS Code extension
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "$VSCE_PAT" ]; then npx --yes @vscode/vsce publish --packagePath builds/doll-vscode.vsix; else echo "No VSCE_PAT secret: not published to the Marketplace."; fi
+          if [ -n "$OVSX_PAT" ]; then npx --yes ovsx publish builds/doll-vscode.vsix -p "$OVSX_PAT"; else echo "No OVSX_PAT secret: not published to Open VSX."; fi

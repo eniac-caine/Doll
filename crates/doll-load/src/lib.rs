@@ -103,6 +103,12 @@ impl SourceMap {
         self.files.iter().map(|f| f.1).collect()
     }
 
+    /// The file holding `offset` in the joined text: its path, and where it starts.
+    pub fn locate(&self, offset: usize) -> Option<(&str, usize)> {
+        self.file_at(offset)
+            .map(|(name, start, _)| (name.as_str(), *start))
+    }
+
     fn file_at(&self, offset: usize) -> Option<&(String, usize, usize)> {
         self.files
             .iter()
@@ -147,6 +153,15 @@ impl Loaded {
             return self.problems.clone();
         }
         doll_types::check_files(&self.program, &self.map.text, &self.map.starts())
+    }
+
+    /// All problems, as [`Loaded::check`], and what each name is where it is written
+    /// (none if the program didn't load cleanly).
+    pub fn check_with_facts(&self) -> (Vec<Diagnostic>, Vec<doll_types::Fact>) {
+        if !self.problems.is_empty() {
+            return (self.problems.clone(), Vec::new());
+        }
+        doll_types::check_with_facts(&self.program, &self.map.text, &self.map.starts())
     }
 }
 

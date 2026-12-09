@@ -1,0 +1,4 @@
+formula double( x as whole ){
+answer x*2 ;
+}
+show double(21);

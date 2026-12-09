@@ -15,8 +15,8 @@ show "Implied volatility:", round vol to 2 decimals;
 
 // The same price by simulation.
 formula call_price(spot as approximate, strike as approximate,
-                   rate as approximate, vol as approximate,
-                   years as approximate, paths as whole) {
+    rate as approximate, vol as approximate,
+    years as approximate, paths as whole) {
     rng starts at random with seed 42;
     payoff_sum starts at 0 as approximate;
 

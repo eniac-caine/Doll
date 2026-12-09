@@ -1,0 +1,173 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Doll",
+  "scopeName": "source.doll",
+  "fileTypes": [
+    "doll"
+  ],
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#definition"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#kind"
+    },
+    {
+      "include": "#keyword"
+    },
+    {
+      "include": "#call"
+    },
+    {
+      "include": "#type"
+    },
+    {
+      "include": "#currency"
+    },
+    {
+      "include": "#operator"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.double-slash.doll",
+      "match": "//.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.doll",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.doll",
+          "match": "\\."
+        }
+      ]
+    },
+    "definition": {
+      "patterns": [
+        {
+          "match": "\\b(formula)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.formula.doll"
+            },
+            "2": {
+              "name": "entity.name.function.doll"
+            }
+          }
+        },
+        {
+          "match": "\\b(record|choice)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.type.doll"
+            },
+            "2": {
+              "name": "entity.name.type.doll"
+            }
+          }
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        {
+          "name": "constant.numeric.date.doll",
+          "match": "\\b\\d{4}-\\d{2}-\\d{2}\\b"
+        },
+        {
+          "name": "constant.numeric.percent.doll",
+          "match": "\\b\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*)?%"
+        },
+        {
+          "match": "\\b(\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*)?)\\s+([A-Z]{3})\\b",
+          "captures": {
+            "1": {
+              "name": "constant.numeric.money.doll"
+            },
+            "2": {
+              "name": "support.constant.currency.doll"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.doll",
+          "match": "\\b\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*)?\\b"
+        }
+      ]
+    },
+    "kind": {
+      "match": "\\b(as|of)\\s+(whole|decimal|approximate|money|percent|text|yes_no|date|list|matrix)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.other.doll"
+        },
+        "2": {
+          "name": "storage.type.doll"
+        }
+      }
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "constant.language.doll",
+          "match": "\\b(yes|no|missing|pi|today)\\b"
+        },
+        {
+          "name": "keyword.control.doll",
+          "match": "\\b(if|otherwise|else|check|when|repeat|for|each|answer|fail|stop|test|expect|use|shared|realtime)\\b"
+        },
+        {
+          "name": "keyword.operator.word.doll",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "keyword.other.doll",
+          "match": "\\b(is|are|starts|at|becomes|add|subtract|to|from|as|of|with|round|convert|show|formula|record|choice|split|decimals|times|by|between|into|in)\\b"
+        }
+      ]
+    },
+    "call": {
+      "patterns": [
+        {
+          "match": "\\b(implied_volatility|inverse_normal_cdf|accrued_interest|chi_square_cdf|black_scholes|finance_gamma|value_at_risk|amortisation|eigenvectors|correlation|eigenvalues|bond_price|bond_yield|covariance|math_gamma|normal_cdf|normal_pdf|percentile|regression|volatility|remainder|convexity|factorial|quotient|cholesky|compound|drawdown|duration|truncate|ceiling|degrees|radians|returns|choose|sharpe|zscore|power|acosh|asinh|atanh|delta|floor|t_cdf|theta|sqrt|acos|asin|atan|beta|cbrt|cosh|erfc|root|sign|sinh|tanh|vega|xirr|xnpv|abs|exp|log|min|max|cos|erf|gcd|irr|lcm|npv|pmt|rho|sin|svd|tan|fv|ln|lu|pv|qr)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "support.function.doll"
+            }
+          }
+        },
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.doll"
+            }
+          }
+        }
+      ]
+    },
+    "type": {
+      "name": "entity.name.type.doll",
+      "match": "\\b[A-Z][a-z][A-Za-z0-9_]*\\b"
+    },
+    "currency": {
+      "name": "support.constant.currency.doll",
+      "match": "\\b[A-Z]{3}\\b"
+    },
+    "operator": {
+      "name": "keyword.operator.doll",
+      "match": "==|!=|>=|<=|[-+*/^<>]"
+    }
+  }
+}

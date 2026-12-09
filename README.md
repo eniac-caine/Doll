@@ -56,6 +56,10 @@ doll hello        # makes hello.doll and runs it: 1 + 1 = 2
 doll run hello.doll
 ```
 
+If VS Code is installed, the installer adds the Doll extension: colours, problems as you
+type, hover, go to definition, completion, formatting on save and a run button. Other
+editors can use `doll lsp`.
+
 Nothing else is needed: no Rust and no C compiler. The
 [Getting started guide](docs/getting-started.md) goes on from there.
 

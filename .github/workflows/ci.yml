@@ -35,3 +35,40 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test --all
+      - name: Doll code is formatted
+        if: runner.os == 'Linux'
+        run: cargo run -q -p doll-cli -- fmt --check examples
+
+  # The VS Code extension, tested inside a real VS Code with the doll just built.
+  vscode:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - name: Check out
+        shell: bash
+        working-directory: .
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build doll
+        working-directory: .
+        run: cargo build -p doll-cli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm ci
+      - name: Colours
+        run: npm run test:grammar
+      - name: In VS Code
+        env:
+          DOLL_PATH: ${{ github.workspace }}/target/debug/doll
+        run: xvfb-run -a npm run test:editor
+      - name: Package
+        run: npm run package

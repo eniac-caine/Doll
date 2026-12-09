@@ -15,6 +15,8 @@ Commands:
   hello    Make hello.doll, your first program, in this folder and run it
   run      Run a program (add `--interpret` to run every formula without native code)
   check    Look for problems without running
+  fmt      Lay out .doll files the standard way: `doll fmt` does every file here,
+           `doll fmt shop.doll` one file, `doll fmt --check` only reports
   test     Run the tests in a program and the files it uses
   build    Make a standalone program that runs without Doll installed
            (add `--output <path>` to choose where it goes)
@@ -23,6 +25,7 @@ Commands:
            `doll add rates --path ../rates`
            `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`
   update   Move Git dependencies to their latest commits and rewrite doll.lock
+  lsp      Start the language server that editors such as VS Code use
   welcome  Show the welcome and how to start
   upgrade  Show how to move to the newest Doll
   tokens   Show how Doll splits a file into tokens
@@ -136,6 +139,14 @@ fn main() -> ExitCode {
             _ => usage_error("`doll new` needs the package's name, such as `doll new loan_tools`."),
         },
         Some("add") => add(&args[1..]),
+        Some("fmt") => fmt(&args[1..]),
+        Some("lsp") => match doll_lsp::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("doll lsp stopped: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("update") => update(),
         Some(other) => usage_error(&format!("`{other}` isn't a doll command.")),
     }
@@ -294,6 +305,103 @@ fn new_package(name: &str) -> ExitCode {
     }
 }
 
+/// `doll fmt [--check] [files or folders]`.
+fn fmt(args: &[String]) -> ExitCode {
+    let check = args.iter().any(|a| a == "--check");
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for a in args.iter().filter(|a| *a != "--check") {
+        if a.starts_with('-') {
+            return usage_error(&format!("`{a}` isn't an option of `doll fmt`."));
+        }
+        paths.push(PathBuf::from(a));
+    }
+    if paths.is_empty() {
+        paths.push(PathBuf::from("."));
+    }
+    let mut files = Vec::new();
+    for p in &paths {
+        if p.is_dir() {
+            doll_files_in(p, &mut files);
+        } else if p.is_file() {
+            files.push(p.clone());
+        } else {
+            eprintln!("Can't find {}.", p.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    files.sort();
+    let (mut changed, mut broken) = (0, 0);
+    for path in &files {
+        let shown = path.display().to_string();
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Can't read {shown}: {e}");
+                broken += 1;
+                continue;
+            }
+        };
+        match doll_syntax::format::format(&text) {
+            Ok(neat) if neat == text => {}
+            Ok(neat) => {
+                changed += 1;
+                if check {
+                    println!("{shown} isn't formatted.");
+                } else if let Err(e) = std::fs::write(path, neat) {
+                    eprintln!("Can't write {shown}: {e}");
+                    broken += 1;
+                } else {
+                    println!("Formatted {shown}");
+                }
+            }
+            Err(d) => {
+                eprintln!("{}", d.render(&SourceFile::new(shown, text)));
+                broken += 1;
+            }
+        }
+    }
+    let total = files.len();
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    if check {
+        if changed == 0 && broken == 0 {
+            println!("All {total} file{} already formatted.", plural(total));
+        } else if changed > 0 {
+            println!(
+                "Run `doll fmt` to format {changed} file{}.",
+                plural(changed)
+            );
+        }
+    } else if total == 0 {
+        println!("No .doll files here.");
+    } else if changed == 0 && broken == 0 {
+        println!("All {total} file{} already formatted.", plural(total));
+    }
+    if broken > 0 || (check && changed > 0) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Every .doll file in `dir` and the folders inside it, except hidden ones (such as
+/// .doll, where Git dependencies are kept) and `target`.
+fn doll_files_in(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if !name.starts_with('.') && name != "target" {
+                doll_files_in(&path, files);
+            }
+        } else if name.ends_with(".doll") {
+            files.push(path.strip_prefix("./").unwrap_or(&path).to_path_buf());
+        }
+    }
+}
+
 fn add(args: &[String]) -> ExitCode {
     let help = "Write `doll add rates --path ../rates` or `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`.";
     let Some((name, rest)) = args.split_first() else {
@@ -434,9 +542,13 @@ const WELCOME: &str = "
      {c}doll run{0} file.doll  run a program
      {c}doll test{0}           vibe check: run your tests
      {c}doll check{0}          find mistakes without running anything
+     {c}doll fmt{0}            tidy up your code
      {c}doll new{0} my_app     start a proper project
      {c}doll build{0}          turn it into an app that runs without doll
      {c}doll help{0}           literally everything else
+
+  {m}>> using VS Code?{0} the Doll extension gives colours, live errors, hover and
+     a run button. the installer adds it when VS Code is there.
 
   {d}the guide:{0} {guide}
   {d}lost? type{0} {c}doll{0} {d}and this pops up again. now go make money make sense.{0}

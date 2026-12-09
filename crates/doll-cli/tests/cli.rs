@@ -432,3 +432,80 @@ fn run_explains_what_it_could_not_find() {
     assert!(err.contains("doll new app_app"), "{err}");
     assert_eq!(succeeds(&doll_in(&dir.0, &["run", "app"])), "1 + 1 = 2\n");
 }
+
+#[test]
+fn fmt_lays_out_files_and_check_only_reports() {
+    let dir = Scratch::new("fmt");
+    dir.file("a.doll", "show  1+1 ;\n");
+    std::fs::create_dir(dir.0.join(".doll")).unwrap();
+    dir.file(".doll/skip.doll", "show  2;\n");
+
+    let out = doll_in(&dir.0, &["fmt", "--check"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stdout).contains("a.doll isn't formatted"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("a.doll")).unwrap(),
+        "show  1+1 ;\n"
+    );
+
+    succeeds(&doll_in(&dir.0, &["fmt"]));
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("a.doll")).unwrap(),
+        "show 1 + 1;\n"
+    );
+    // Hidden folders, where Git dependencies live, are left alone.
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join(".doll/skip.doll")).unwrap(),
+        "show  2;\n"
+    );
+    assert!(succeeds(&doll_in(&dir.0, &["fmt", "--check"])).contains("already formatted"));
+
+    dir.file("bad.doll", "show \"open;\n");
+    assert!(!doll_in(&dir.0, &["fmt", "bad.doll"]).status.success());
+}
+
+#[test]
+fn lsp_answers_an_editor() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut server = Command::new(DOLL)
+        .arg("lsp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start doll lsp");
+    let mut input = server.stdin.take().unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut send = |body: &str| {
+        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
+    };
+    send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        if let Some(n) = line.strip_prefix("Content-Length: ") {
+            length = n.trim().parse().unwrap();
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    output.read_exact(&mut body).unwrap();
+    let body = String::from_utf8(body).unwrap();
+    assert!(
+        body.contains("hoverProvider") && body.contains("documentFormattingProvider"),
+        "{body}"
+    );
+    send(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#);
+    send(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#);
+    send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    drop(send);
+    drop(input);
+    assert!(server.wait().unwrap().success());
+}

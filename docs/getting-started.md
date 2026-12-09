@@ -30,6 +30,20 @@ doll --version
 
 Run `doll` on its own at any time to see the welcome again.
 
+### Your editor
+
+If VS Code is installed, the installer adds the **Doll extension** too. It gives:
+
+- colours for Doll code, money and dates;
+- problems underlined as you type, in the same plain English as `doll check`;
+- what a name is when you hover over it (`price: an amount in USD`), and F12 to go to
+  where it was defined;
+- completion of your names, keywords and every library formula;
+- `doll fmt` on save, and a run button at the top right of any `.doll` file.
+
+If VS Code came later, run the install command again. Other editors can use the same
+features through `doll lsp`, a standard language server.
+
 ## 2. Your first program
 
 In any folder:
@@ -151,6 +165,7 @@ doll test
 | `doll run` | runs a project's `main.doll` (or `doll run file.doll` for any file) |
 | `doll test` | runs the tests |
 | `doll check` | finds problems without running |
+| `doll fmt` | lays out every `.doll` file here the standard way (`--check` only reports) |
 | `doll build` | makes a program that runs on its own, without Doll installed |
 | `doll new name` | makes a new project |
 | `doll help` | lists every command |

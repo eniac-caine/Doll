@@ -10,6 +10,7 @@
 #   DOLL_VERSION          install this version instead of the newest
 #   DOLL_INSTALL          install into this folder's bin instead of %USERPROFILE%\.doll\bin
 #   DOLL_NO_MODIFY_PATH   set to 1 to leave PATH alone
+#   DOLL_NO_VSCODE        set to 1 not to add the Doll extension to VS Code
 #   DOLL_TARGET, DOLL_DOWNLOAD_BASE   pick the build and where it comes from (for testing)
 
 function Install-Doll {
@@ -82,6 +83,27 @@ function Install-Doll {
         # The old copy goes too, unless it is still running.
         Remove-Item -Force "$installed.old" -ErrorAction SilentlyContinue
         Write-Host "  installed $installed"
+
+        # ----- VS Code: add the Doll extension if VS Code is here -----
+        if ($env:DOLL_NO_VSCODE -ne '1' -and (Get-Command code -ErrorAction SilentlyContinue)) {
+            $added = $false
+            try {
+                $vsix = Join-Path $tmp 'doll-vscode.vsix'
+                Invoke-WebRequest -UseBasicParsing -Uri "$base/doll-vscode.vsix" -OutFile $vsix
+                Invoke-WebRequest -UseBasicParsing -Uri "$base/doll-vscode.vsix.sha256" -OutFile "$vsix.sha256"
+                $want = ((Get-Content "$vsix.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+                $got = (Get-FileHash -Algorithm SHA256 -Path $vsix).Hash.ToLowerInvariant()
+                if ($want -eq $got) {
+                    & code --install-extension $vsix --force *> $null
+                    $added = ($LASTEXITCODE -eq 0)
+                }
+            } catch { }
+            if ($added) {
+                Write-Host "  added the Doll extension to VS Code"
+            } else {
+                Write-Host "  couldn't add the VS Code extension this time (doll works fine without it)"
+            }
+        }
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }

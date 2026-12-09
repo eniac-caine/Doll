@@ -46,9 +46,30 @@ pub fn check(program: &Program, source: &str) -> Vec<Diagnostic> {
     check_files(program, source, &[0])
 }
 
+/// What the checker learned about a name where it is written, for editors: what it
+/// is, and where it was defined. Spans are in the checked text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    /// Where the name is written.
+    pub span: Span,
+    /// What it is, such as "an amount in USD" or "a formula that gives a percentage".
+    pub description: String,
+    /// Where it was defined, if in the program.
+    pub defined_at: Option<Span>,
+}
+
 /// Checks a program made from several files joined into one text. `starts` is where
 /// each file begins in `source`, so line numbers in messages count from its own file.
 pub fn check_files(program: &Program, source: &str, starts: &[usize]) -> Vec<Diagnostic> {
+    check_with_facts(program, source, starts).0
+}
+
+/// Like [`check_files`], and also says what each name is where it is written.
+pub fn check_with_facts(
+    program: &Program,
+    source: &str,
+    starts: &[usize],
+) -> (Vec<Diagnostic>, Vec<Fact>) {
     let mut checker = Checker {
         src: source,
         starts: starts.to_vec(),
@@ -67,8 +88,28 @@ pub fn check_files(program: &Program, source: &str, starts: &[usize]) -> Vec<Dia
         stack: Vec::new(),
         cache: HashMap::new(),
         cycles: HashSet::new(),
+        facts: Vec::new(),
     };
     checker.collect(program);
+    // The names that define things say what they define.
+    let mut defs: Vec<(Span, String)> = Vec::new();
+    for (name, def) in &checker.records {
+        let fields: Vec<String> = def.fields.iter().map(|f| format!("`{}`", f.name)).collect();
+        defs.push((
+            def.span,
+            format!("record `{name}`, with {}", fields.join(", ")),
+        ));
+    }
+    for (name, (span, options)) in &checker.choices {
+        let options: Vec<String> = options.iter().map(|o| format!("`{o}`")).collect();
+        defs.push((*span, format!("choice `{name}`: {}", options.join(", "))));
+    }
+    for (name, def) in &checker.formulas {
+        defs.push((def.name.span, format!("formula `{name}`")));
+    }
+    for (span, description) in defs {
+        checker.fact(span, description, Some(span));
+    }
     checker.statements(&program.statements);
     let mut diagnostics = checker.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -77,7 +118,17 @@ pub fn check_files(program: &Program, source: &str, starts: &[usize]) -> Vec<Dia
         d.message = doll_syntax::untag(&d.message);
         d.help = d.help.as_deref().map(doll_syntax::untag);
     }
-    diagnostics
+    // A formula's body is checked for each call; keep one fact per place.
+    let mut seen = HashSet::new();
+    let mut facts: Vec<Fact> = checker
+        .facts
+        .into_iter()
+        .filter(|f| seen.insert((f.span.start, f.span.end)))
+        .collect();
+    for f in &mut facts {
+        f.description = doll_syntax::untag(&f.description);
+    }
+    (diagnostics, facts)
 }
 
 /// Whether a value was written directly as a number. Written numbers take whatever
@@ -229,6 +280,8 @@ struct Checker<'p> {
     options: HashMap<String, String>,
     /// Every name given a value at the top level, and where.
     top_names: HashMap<&'p str, Span>,
+    /// What each name is where it is written, for editors.
+    facts: Vec<Fact>,
     scopes: Vec<HashMap<String, Binding>>,
     /// The formula being checked, if any.
     formula: Option<FormulaCtx>,
@@ -244,6 +297,14 @@ struct Checker<'p> {
 
 impl<'p> Checker<'p> {
     // ===== reporting =====
+
+    fn fact(&mut self, span: Span, description: String, defined_at: Option<Span>) {
+        self.facts.push(Fact {
+            span,
+            description,
+            defined_at,
+        });
+    }
 
     fn error(&mut self, d: Diagnostic) {
         if self
@@ -599,6 +660,7 @@ impl<'p> Checker<'p> {
     }
 
     fn declare(&mut self, name: &Name, val: &Val, kind: NameKind, decimals: Option<u32>) {
+        self.fact(name.span, val.ty.describe(), Some(name.span));
         if self.name_is_free(name, kind) {
             self.scopes.last_mut().expect("a scope").insert(
                 name.text.clone(),
@@ -1596,11 +1658,16 @@ impl<'p> Checker<'p> {
             ExprKind::YesNo(_) => Val::of(Ty::YesNo),
             ExprKind::Name(n) => match self.lookup(n) {
                 Some(b) => {
+                    self.fact(e.span, b.ty.describe(), Some(b.span));
                     self.note_read(n, e.span);
                     Val::exact(b.ty, b.places)
                 }
-                None => match self.options.get(n) {
-                    Some(choice) => Val::of(Ty::Choice(choice.clone())),
+                None => match self.options.get(n).cloned() {
+                    Some(choice) => {
+                        let defined_at = self.choices.get(&choice).map(|c| c.0);
+                        self.fact(e.span, format!("an option of `{choice}`"), defined_at);
+                        Val::of(Ty::Choice(choice.clone()))
+                    }
                     None => match n.as_str() {
                         "pi" | "e" => Val::of(Ty::Decimal),
                         "today" => {
@@ -1713,7 +1780,23 @@ impl<'p> Checker<'p> {
                 };
                 self.convert_as(v, value.span, to, e.span)
             }
-            ExprKind::Call { callee, args } => self.call(callee, args, e.span),
+            ExprKind::Call { callee, args } => {
+                let v = self.call(callee, args, e.span);
+                let gives = match &v.ty {
+                    Ty::Unknown => String::new(),
+                    Ty::Fallible(t) => format!(" that gives {} or fails", t.describe()),
+                    t => format!(" that gives {}", t.describe()),
+                };
+                let (what, defined_at) = match self.formulas.get(callee.text.as_str()) {
+                    Some(def) => ("a formula".to_string(), Some(def.name.span)),
+                    None => match doll_syntax::library::split_tagged(&callee.text) {
+                        Some((module, _)) => (format!("a formula from module `{module}`"), None),
+                        None => ("a built-in formula".to_string(), None),
+                    },
+                };
+                self.fact(callee.span, format!("{what}{gives}"), defined_at);
+                v
+            }
             ExprKind::Round { value, places, .. } => {
                 let v = self.expr(value);
                 let v = self.present(v, value.span);
@@ -2080,6 +2163,12 @@ impl<'p> Checker<'p> {
     }
 
     fn construct(&mut self, record: &Name, fields: &'p [(Name, Expr)], span: Span) -> Val {
+        if let Some(def) = self.records.get(&record.text) {
+            let names: Vec<String> = def.fields.iter().map(|f| format!("`{}`", f.name)).collect();
+            let description = format!("record `{}`, with {}", record.text, names.join(", "));
+            let defined_at = Some(def.span);
+            self.fact(record.span, description, defined_at);
+        }
         let Some(def) = self.records.get(&record.text).cloned() else {
             for (_, value) in fields {
                 self.expr(value);

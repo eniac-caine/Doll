@@ -8,7 +8,7 @@ repeat 12 times {
 
 check balance {
     when 0 EUR to 999.99 EUR { show "Below starting amount"; }
-    otherwise                { show "Grew to", balance; }
+    otherwise { show "Grew to", balance; }
 }
 
 payments are 120 EUR, 95 EUR, 143 EUR;

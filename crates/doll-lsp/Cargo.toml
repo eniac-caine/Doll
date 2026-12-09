@@ -1,0 +1,21 @@
+[package]
+name = "doll-lsp"
+description = "The Doll language server: problems as you type, hover, completion, go to definition and formatting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doll-syntax = { path = "../doll-syntax" }
+doll-types = { path = "../doll-types" }
+doll-load = { path = "../doll-load" }
+doll-pkg = { path = "../doll-pkg" }
+lsp-server = "0.7"
+lsp-types = "0.95.1"
+serde = "1"
+serde_json = "1"
+
+[lints]
+workspace = true

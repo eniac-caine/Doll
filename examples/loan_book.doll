@@ -9,7 +9,7 @@ record Loan {
 }
 
 rivera is Loan with customer "A. Rivera", amount 50_000 USD, status active;
-chen   is Loan with customer "B. Chen",   amount 20_000 USD, status defaulted;
+chen is Loan with customer "B. Chen", amount 20_000 USD, status defaulted;
 okafor is Loan with customer "C. Okafor", amount 35_000 USD, status closed;
 
 loans are rivera, chen, okafor;
@@ -18,8 +18,8 @@ at_risk starts at 0 USD;
 
 for each loan in loans {
     check loan.status {
-        when active    { show loan.customer, "is paying"; }
-        when closed    { show loan.customer, "has finished"; }
+        when active { show loan.customer, "is paying"; }
+        when closed { show loan.customer, "has finished"; }
         when defaulted { add loan.amount to at_risk; }
     }
 }

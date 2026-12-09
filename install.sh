@@ -11,6 +11,7 @@
 #   DOLL_VERSION=0.6.0        install this version instead of the newest
 #   DOLL_INSTALL=/some/dir    install into /some/dir/bin instead of ~/.doll/bin
 #   DOLL_NO_MODIFY_PATH=1     don't touch shell start-up files
+#   DOLL_NO_VSCODE=1          don't add the Doll extension to VS Code
 #   DOLL_TARGET, DOLL_DOWNLOAD_BASE   pick the build and where it comes from (for testing)
 
 set -eu
@@ -115,6 +116,23 @@ setup_path() {
     esac
 }
 
+# ----- VS Code -----
+
+add_vscode() {
+    # add_vscode BASE: adds the Doll extension to VS Code, if VS Code is here.
+    [ "${DOLL_NO_VSCODE:-0}" = 1 ] && return 0
+    command -v code >/dev/null 2>&1 || return 0
+    vsix="$tmp/doll-vscode.vsix"
+    if download "$1/doll-vscode.vsix" "$vsix" 2>/dev/null &&
+        download "$1/doll-vscode.vsix.sha256" "$vsix.sha256" 2>/dev/null &&
+        [ "$(cut -d ' ' -f 1 <"$vsix.sha256")" = "$(sha256 "$vsix")" ] &&
+        code --install-extension "$vsix" --force >/dev/null 2>&1; then
+        say "  added the Doll extension to VS Code"
+    else
+        say "  couldn't add the VS Code extension this time (doll works fine without it)"
+    fi
+}
+
 # ----- install -----
 
 main() {
@@ -158,6 +176,7 @@ main() {
     say "  installed $bin/doll"
 
     setup_path "$bin"
+    add_vscode "$base"
 
     "$bin/doll" welcome
 

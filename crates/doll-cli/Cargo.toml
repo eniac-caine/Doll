@@ -17,6 +17,7 @@ doll-types = { path = "../doll-types" }
 doll-load = { path = "../doll-load" }
 doll-run = { path = "../doll-run" }
 doll-pkg = { path = "../doll-pkg" }
+doll-lsp = { path = "../doll-lsp" }
 
 [lints]
 workspace = true
