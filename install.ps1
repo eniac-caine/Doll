@@ -41,7 +41,7 @@ function Install-Doll {
     }
 
     Write-Host ''
-    Write-Host "  Installing Doll for $target"
+    Write-Host "  installing doll for $target ..."
 
     # Older Windows PowerShell needs to be told to use TLS 1.2 for GitHub.
     try {
@@ -63,7 +63,7 @@ function Install-Doll {
         if ($expected -ne $actual) {
             throw "doll install: the download doesn't match its checksum, so it wasn't installed. Please try again."
         }
-        Write-Host "  Checked the download (SHA-256 $actual)"
+        Write-Host "  checksum checks out (sha-256 $actual)"
 
         $unpacked = Join-Path $tmp 'unpacked'
         Expand-Archive -Path $zip -DestinationPath $unpacked -Force
@@ -81,7 +81,7 @@ function Install-Doll {
         Move-Item -Force $exe $installed
         # The old copy goes too, unless it is still running.
         Remove-Item -Force "$installed.old" -ErrorAction SilentlyContinue
-        Write-Host "  Installed $installed"
+        Write-Host "  installed $installed"
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
@@ -93,7 +93,7 @@ function Install-Doll {
         $parts = if ($userPath) { $userPath -split ';' | Where-Object { $_ } } else { @() }
         if ($parts -notcontains $bin) {
             [Environment]::SetEnvironmentVariable('Path', (@($bin) + $parts) -join ';', 'User')
-            Write-Host "  Added $bin to your PATH"
+            Write-Host "  added $bin to your PATH"
         }
         if (-not $onPath) {
             $env:Path = "$bin;$env:Path"
@@ -104,7 +104,7 @@ function Install-Doll {
     & (Join-Path $bin 'doll.exe') welcome
 
     if (-not $onPath) {
-        Write-Host "  To use doll in this window now, run:"
+        Write-Host "  one more thing: this window can't see doll yet. run this once (new windows already can):"
         Write-Host ''
         Write-Host "    `$env:Path = `"$bin;`$env:Path`""
         Write-Host ''

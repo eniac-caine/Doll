@@ -20,3 +20,6 @@ doll-pkg = { path = "../doll-pkg" }
 
 [lints]
 workspace = true
+
+[target."cfg(windows)".dependencies]
+enable-ansi-support = "0.3.1"

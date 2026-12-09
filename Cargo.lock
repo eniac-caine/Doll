@@ -283,18 +283,19 @@ checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
 name = "doll-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "doll-load",
  "doll-pkg",
  "doll-run",
  "doll-syntax",
  "doll-types",
+ "enable-ansi-support",
 ]
 
 [[package]]
 name = "doll-data"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "calamine",
  "rusqlite",
@@ -302,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "doll-load"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "doll-syntax",
  "doll-types",
@@ -310,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "doll-native"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -323,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "doll-pkg"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "doll-syntax",
  "toml_edit",
@@ -331,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "doll-run"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "doll-data",
  "doll-load",
@@ -348,13 +349,22 @@ dependencies = [
 
 [[package]]
 name = "doll-syntax"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "doll-types"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "doll-syntax",
+]
+
+[[package]]
+name = "enable-ansi-support"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea7457668b3da8a4b702f3d79e131aa3e81cd7e81cc95fb2d54fce9f182ecc77"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -909,6 +919,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-link"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
 name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -924,6 +940,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+dependencies = [
+ "windows-link",
 ]
 
 [[package]]

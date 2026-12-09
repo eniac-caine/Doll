@@ -89,7 +89,7 @@ add_to_path() {
     fi
     mkdir -p "$(dirname "$file")"
     printf '\n# Doll\n%s\n' "$line" >>"$file"
-    say "  Added Doll to PATH in $file"
+    say "  added doll to your PATH in $file"
 }
 
 setup_path() {
@@ -134,7 +134,7 @@ main() {
     fi
 
     say ""
-    say "  Installing Doll for $t"
+    say "  installing doll for $t ..."
     tmp=$(mktemp -d 2>/dev/null || mktemp -d -t doll)
     trap 'rm -rf "$tmp"' EXIT INT TERM
 
@@ -146,7 +146,7 @@ main() {
     actual=$(sha256 "$tmp/$asset")
     [ "$expected" = "$actual" ] ||
         fail "the download doesn't match its checksum, so it wasn't installed. Please try again."
-    say "  Checked the download (SHA-256 $actual)"
+    say "  checksum checks out (sha-256 $actual)"
 
     tar -xzf "$tmp/$asset" -C "$tmp"
     [ -f "$tmp/doll" ] || fail "the download doesn't contain \`doll\`."
@@ -155,18 +155,17 @@ main() {
     # Replace any older doll in one step.
     mv -f "$tmp/doll" "$bin/doll.new"
     mv -f "$bin/doll.new" "$bin/doll"
-    say "  Installed $bin/doll"
+    say "  installed $bin/doll"
 
     setup_path "$bin"
 
     "$bin/doll" welcome
 
     if [ "$on_path" = 0 ]; then
-        say "  To use \`doll\` in this terminal now, run:"
+        say "  one more thing: this terminal can't see doll yet. run this once"
+        say "  (new terminals already can):"
         say ""
         say "    export PATH=\"$bin:\$PATH\""
-        say ""
-        say "  New terminals find it on their own."
         say ""
     fi
 }

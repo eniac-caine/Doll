@@ -32,19 +32,35 @@ Run `doll` on its own at any time to see the welcome again.
 
 ## 2. Your first program
 
+In any folder:
+
 ```
-doll new hello
-cd hello
-doll run
+doll hello
 ```
 
-It prints:
+That makes `hello.doll` there and runs it:
 
 ```
 1 + 1 = 2
+3 lattes: 13.50 USD
+0.1 + 0.2 = 0.3
 ```
 
-`doll new` made a folder with these files:
+Open `hello.doll` in any editor, change something, and run it again with
+`doll run hello.doll` (or just `doll run hello`). If `hello.doll` is already there,
+`doll hello` leaves it alone and runs it.
+
+### A project
+
+For anything bigger, make a project:
+
+```
+doll new my_app
+cd my_app
+doll run
+```
+
+It prints `1 + 1 = 2`. `doll new` made a folder with these files:
 
 | File | What it is |
 |---|---|
@@ -69,7 +85,7 @@ test "adding works" {
 
 ## 3. Money, exactly
 
-Add these lines to `main.doll` and run it again:
+Add these lines to `hello.doll` (or `main.doll`) and run it again:
 
 ```doll
 price is 19.99 USD;
@@ -131,7 +147,8 @@ doll test
 
 | Command | Does |
 |---|---|
-| `doll run` | runs `main.doll` (or `doll run file.doll` for any file) |
+| `doll hello` | makes `hello.doll` here and runs it |
+| `doll run` | runs a project's `main.doll` (or `doll run file.doll` for any file) |
 | `doll test` | runs the tests |
 | `doll check` | finds problems without running |
 | `doll build` | makes a program that runs on its own, without Doll installed |
@@ -190,7 +207,7 @@ CSV, Excel and SQLite files work the same way. See [packages.md](packages.md) §
 doll build
 ```
 
-makes `hello` (on Windows, `hello.exe`). Copy it to any computer of the same kind and it
+in a project called `my_app` makes `my_app` (on Windows, `my_app.exe`). Copy it to any computer of the same kind and it
 runs there, with no Doll installed.
 
 ## 9. Updating and removing

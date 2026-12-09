@@ -12,6 +12,7 @@ const USAGE: &str = "\
 Usage: doll <command> [file.doll]
 
 Commands:
+  hello    Make hello.doll, your first program, in this folder and run it
   run      Run a program (add `--interpret` to run every formula without native code)
   check    Look for problems without running
   test     Run the tests in a program and the files it uses
@@ -80,6 +81,10 @@ fn main() -> ExitCode {
             upgrade();
             ExitCode::SUCCESS
         }
+        Some("hello") => match &args[1..] {
+            [] => hello(),
+            _ => usage_error("`doll hello` takes nothing after it: it makes hello.doll here."),
+        },
         Some("version" | "--version" | "-V") => {
             println!("doll {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -160,30 +165,68 @@ fn target(file: Option<&str>, command: &str) -> Result<Target, ExitCode> {
         eprintln!("Can't find the current folder: {e}");
         ExitCode::FAILURE
     })?;
+    let package_main = |root: &Path| {
+        let main = root.join(doll_pkg::MAIN);
+        if main.is_file() {
+            Ok(main)
+        } else {
+            eprintln!(
+                "This package has no {} for `doll {command}` to work on ({}).",
+                doll_pkg::MAIN,
+                root.display()
+            );
+            Err(ExitCode::FAILURE)
+        }
+    };
+    // The file as the person would name it, for the no-package case.
+    let mut given = file.map(str::to_string);
     let main_path = match file {
-        Some(f) => cwd.join(f),
-        None => {
-            let Some(root) = doll_pkg::find_root(&cwd) else {
-                return Err(usage_error(&format!(
-                    "`doll {command}` needs a file, such as `doll {command} shop.doll`, or a package: a folder with a doll.toml (`doll new`)."
-                )));
-            };
-            let main = root.join(doll_pkg::MAIN);
-            if !main.is_file() {
+        Some(f) => {
+            let path = cwd.join(f);
+            let with_ext = cwd.join(format!("{f}.doll"));
+            if path.is_dir() && path.join(doll_pkg::MANIFEST).is_file() {
+                package_main(&path)?
+            } else if (path.is_dir() || !path.exists())
+                && !f.ends_with(".doll")
+                && with_ext.is_file()
+            {
+                // `doll run hello` means hello.doll, even beside a folder called hello.
+                given = Some(format!("{f}.doll"));
+                with_ext
+            } else if path.is_dir() {
                 eprintln!(
-                    "This package has no {} for `doll {command}` to work on ({}).",
-                    doll_pkg::MAIN,
-                    root.display()
+                    "`{f}` is a folder, not a Doll file. Run a file in it, such as `doll {command} {f}/main.doll`, or make a project with `doll new`."
+                );
+                return Err(ExitCode::FAILURE);
+            } else if path.exists() {
+                path
+            } else {
+                eprintln!(
+                    "Can't find `{f}` in {}.{}",
+                    cwd.display(),
+                    doll_files_hint(&cwd)
                 );
                 return Err(ExitCode::FAILURE);
             }
-            main
+        }
+        None => {
+            let Some(root) = doll_pkg::find_root(&cwd) else {
+                eprintln!(
+                    "`doll {command}` needs a file, and this folder isn't a Doll project (it has no doll.toml).{}
+
+  run a file:     doll {command} hello.doll
+  or make one:    doll hello",
+                    doll_files_hint(&cwd)
+                );
+                return Err(ExitCode::FAILURE);
+            };
+            package_main(&root)?
         }
     };
     let root = main_path.parent().and_then(doll_pkg::find_root);
     let Some(root) = root else {
         return Ok(Target {
-            main: file.map_or_else(|| shown(&cwd, &main_path), str::to_string),
+            main: given.unwrap_or_else(|| shown(&cwd, &main_path)),
             packages: Packages::default(),
         });
     };
@@ -236,7 +279,12 @@ fn new_package(name: &str) -> ExitCode {
             println!(
                 "Made package `{name}` in {name}/: doll.toml, lib.doll (what it shares) and main.doll (what `doll run` runs)."
             );
-            println!("Try it: cd {name} && doll run");
+            println!(
+                "{}",
+                paint(&format!(
+                    "Try it:  {{c}}cd {name}{{0}}  then  {{c}}doll run{{0}}"
+                ))
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -350,51 +398,147 @@ fn update() -> ExitCode {
 }
 
 /// Doll's emblem: a gold bar with two ribbons.
+/// The Doll card, with colour tags that `paint` turns into colours or removes.
 const LOGO: &str = include_str!("logo.txt");
+
+/// The first program, which `doll hello` writes.
+const HELLO: &str = include_str!("hello.doll");
 
 /// Where people learn Doll.
 const GUIDE: &str = "https://github.com/eniac-caine/Doll/blob/main/docs/getting-started.md";
 
+const WELCOME: &str = "
+  {w}doll {version} is installed.{0} we're so back.
+  a programming language for money: exact decimals, real currencies, plain english.
+
+  {m}>> start here{0}  {d}(takes 3 seconds, no cap){0}
+
+     {c}doll hello{0}          makes hello.doll in this folder and runs it.
+                         you'll see {w}1 + 1 = 2{0}. math is mathing.
+
+  {m}>> then make it yours{0}
+
+     open hello.doll in any editor, change stuff, then:
+     {c}doll run hello.doll{0}
+
+  {m}>> stuff doll just gets right{0}
+
+     show 0.1 + 0.2;           {d}// 0.3. not 0.30000000000000004. you're welcome{0}
+     latte is 4.50 USD;
+     show latte * 3;           {d}// 13.50 USD, to the cent{0}
+     {d}// and 10 USD + 5 EUR? doll says no before anything runs. icon behaviour.{0}
+
+  {m}>> commands that slap{0}
+
+     {c}doll hello{0}          start here
+     {c}doll run{0} file.doll  run a program
+     {c}doll test{0}           vibe check: run your tests
+     {c}doll check{0}          find mistakes without running anything
+     {c}doll new{0} my_app     start a proper project
+     {c}doll build{0}          turn it into an app that runs without doll
+     {c}doll help{0}           literally everything else
+
+  {d}the guide:{0} {guide}
+  {d}lost? type{0} {c}doll{0} {d}and this pops up again. now go make money make sense.{0}
+
+";
+
 fn welcome() {
-    let version = env!("CARGO_PKG_VERSION");
-    print!(
-        "{LOGO}
-  Welcome to Doll {version}: the programming language for money.
-  Exact decimals, checked currencies, plain English.
+    let text = format!("\n{LOGO}{WELCOME}")
+        .replace("{version}", env!("CARGO_PKG_VERSION"))
+        .replace("{guide}", GUIDE);
+    print!("{}", paint(&text));
+}
 
-  Your first program
-  ------------------
-    doll new hello        make a project called hello
-    cd hello
-    doll run              prints   1 + 1 = 2
+/// `doll hello`: writes hello.doll here, unless it is already here, and runs it.
+fn hello() -> ExitCode {
+    let path = Path::new("hello.doll");
+    if path.exists() {
+        println!("hello.doll is already here, so doll left it as it is. running it:\n");
+    } else if let Err(e) = std::fs::write(path, HELLO) {
+        eprintln!("Can't make hello.doll in this folder: {e}.");
+        return ExitCode::FAILURE;
+    } else {
+        println!("made hello.doll, your first doll program. running it:\n");
+    }
+    let code = with_target(Some("hello.doll"), "run", |t| {
+        run_files(t, &DiskFiles, &doll_run::Options::default())
+    });
+    if code == ExitCode::SUCCESS {
+        println!(
+            "{}",
+            paint(
+                "\nit works. now open hello.doll, change something, and run it again:\n\n    {c}doll run hello.doll{0}\n"
+            )
+        );
+    }
+    code
+}
 
-  The program is in hello/main.doll:
+/// Turns the colour tags in `text` into terminal colours, or removes them when the
+/// output isn't a terminal that shows colour (or NO_COLOR is set).
+fn paint(text: &str) -> String {
+    const TAGS: [(&str, &str); 8] = [
+        ("{g}", "\x1b[38;5;178m"),   // gold: the card
+        ("{y}", "\x1b[1;38;5;220m"), // bright gold: the $
+        ("{m}", "\x1b[38;5;121m"),   // mint: the ribbon
+        ("{s}", "\x1b[1;38;5;229m"), // sparkles
+        ("{c}", "\x1b[1;38;5;220m"), // commands
+        ("{w}", "\x1b[1m"),          // bold
+        ("{d}", "\x1b[38;5;245m"),   // quiet grey
+        ("{0}", "\x1b[0m"),
+    ];
+    let colour = colour_allowed();
+    let mut out = text.to_string();
+    for (tag, code) in TAGS {
+        out = out.replace(tag, if colour { code } else { "" });
+    }
+    out
+}
 
-    show \"1 + 1 =\", 1 + 1;
+fn colour_allowed() -> bool {
+    use std::io::IsTerminal;
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+        || std::env::var("TERM").is_ok_and(|t| t == "dumb")
+        || !std::io::stdout().is_terminal()
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        enable_ansi_support::enable_ansi_support().is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
 
-  Change it and run it again. Try these:
-
-    price is 19.99 USD;
-    show \"Three cost\", price * 3;     // Three cost 59.97 USD
-    show 0.1 + 0.2;                   // 0.3, exactly
-
-  Every day
-  ---------
-    doll run              run the program (or: doll run file.doll)
-    doll test             run its tests
-    doll check            find problems without running
-    doll build            make a program that runs without Doll
-    doll help             every command
-
-  Guide: {GUIDE}
-
-"
-    );
+/// " Doll files here: a.doll, b.doll" for an error message, or "" when there are none.
+fn doll_files_hint(dir: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".doll"))
+        .collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    names.sort();
+    let more = names.len() > 6;
+    names.truncate(6);
+    format!(
+        "\nDoll files here: {}{}",
+        names.join(", "),
+        if more { ", …" } else { "" }
+    )
 }
 
 fn upgrade() {
     println!(
-        "You have Doll {}. To move to the newest Doll, run the installer again:
+        "You're on Doll {}. For the newest one, run the installer again:
 
   macOS and Linux:
     curl -fsSL https://raw.githubusercontent.com/eniac-caine/Doll/main/install.sh | sh
@@ -402,7 +546,7 @@ fn upgrade() {
   Windows (PowerShell):
     irm https://raw.githubusercontent.com/eniac-caine/Doll/main/install.ps1 | iex
 
-It replaces this doll with the newest release and keeps your projects as they are.",
+It swaps in the newest release. Your projects stay exactly as they are.",
         env!("CARGO_PKG_VERSION")
     );
 }

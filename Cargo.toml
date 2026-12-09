@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/doll-syntax", "crates/doll-types", "crates/doll-load", "crates/doll-data", "crates/doll-native", "crates/doll-run", "crates/doll-pkg", "crates/doll-cli"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/eniac-caine/Doll"

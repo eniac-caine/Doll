@@ -358,10 +358,12 @@ fn native_code_and_the_interpreter_agree() {
 fn doll_on_its_own_welcomes() {
     for args in [&[][..], &["welcome"][..]] {
         let out = succeeds(&doll(args));
-        assert!(out.contains("D   O   L   L"), "{out}");
-        assert!(out.contains(&format!("Welcome to Doll {}", env!("CARGO_PKG_VERSION"))));
-        assert!(out.contains("doll new hello"));
-        assert!(out.contains("prints   1 + 1 = 2"));
+        assert!(out.contains(r"|____/   \___/  |_____| |_____|"), "{out}");
+        assert!(out.contains(&format!("doll {} is installed", env!("CARGO_PKG_VERSION"))));
+        assert!(out.contains("doll hello"));
+        assert!(out.contains("1 + 1 = 2"));
+        // Not a terminal, so no colour codes and no leftover colour tags.
+        assert!(!out.contains('\x1b') && !out.contains("{c}"), "{out}");
     }
     assert!(succeeds(&doll(&["upgrade"])).contains("install.sh"));
     assert!(succeeds(&doll(&["help"])).starts_with("Usage: doll"));
@@ -372,10 +374,61 @@ fn the_welcome_examples_do_what_it_says() {
     let dir = Scratch::new("welcome-examples");
     let file = dir.file(
         "try.doll",
-        "show \"1 + 1 =\", 1 + 1;\nprice is 19.99 USD;\nshow \"Three cost\", price * 3;\nshow 0.1 + 0.2;\n",
+        "show 0.1 + 0.2;\nlatte is 4.50 USD;\nshow latte * 3;\n",
     );
     assert_eq!(
         succeeds(&doll(&["run", file.to_str().unwrap()])),
-        "1 + 1 = 2\nThree cost 59.97 USD\n0.3\n"
+        "0.3\n13.50 USD\n"
     );
+    let file = dir.file("oops.doll", "oops is 10 USD + 5 EUR;\n");
+    assert!(!doll(&["run", file.to_str().unwrap()]).status.success());
+}
+
+#[test]
+fn hello_makes_a_first_program_and_runs_it() {
+    let dir = Scratch::new("hello");
+    let out = succeeds(&doll_in(&dir.0, &["hello"]));
+    assert!(
+        out.contains("1 + 1 = 2\n3 lattes: 13.50 USD\n0.1 + 0.2 = 0.3\n"),
+        "{out}"
+    );
+    assert!(dir.0.join("hello.doll").is_file());
+
+    // A second time it leaves the file alone.
+    std::fs::write(dir.0.join("hello.doll"), "show \"mine\";\n").unwrap();
+    let out = succeeds(&doll_in(&dir.0, &["hello"]));
+    assert!(
+        out.contains("already here") && out.contains("mine"),
+        "{out}"
+    );
+
+    // `doll run hello` finds hello.doll, even beside a folder called hello.
+    std::fs::create_dir(dir.0.join("hello")).unwrap();
+    assert_eq!(succeeds(&doll_in(&dir.0, &["run", "hello"])), "mine\n");
+}
+
+#[test]
+fn run_explains_what_it_could_not_find() {
+    let dir = Scratch::new("not-found");
+    dir.file("shop.doll", "show 1;\n");
+    std::fs::create_dir(dir.0.join("stuff")).unwrap();
+    let err = text(&doll_in(&dir.0, &["run"]).stderr);
+    assert!(
+        err.contains("doll hello") && err.contains("shop.doll"),
+        "{err}"
+    );
+    let err = text(&doll_in(&dir.0, &["run", "nope"]).stderr);
+    assert!(
+        err.contains("Can't find `nope`") && err.contains("shop.doll"),
+        "{err}"
+    );
+    let err = text(&doll_in(&dir.0, &["run", "stuff"]).stderr);
+    assert!(
+        err.contains("is a folder") && !err.contains("Usage:"),
+        "{err}"
+    );
+    succeeds(&doll_in(&dir.0, &["new", "app"]));
+    let err = text(&doll_in(&dir.0, &["new", "app"]).stderr);
+    assert!(err.contains("doll new app_app"), "{err}");
+    assert_eq!(succeeds(&doll_in(&dir.0, &["run", "app"])), "1 + 1 = 2\n");
 }

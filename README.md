@@ -49,12 +49,11 @@ curl -fsSL https://raw.githubusercontent.com/eniac-caine/Doll/main/install.sh | 
 irm https://raw.githubusercontent.com/eniac-caine/Doll/main/install.ps1 | iex
 ```
 
-Then make and run your first program:
+Then your first program, in any folder:
 
 ```
-doll new hello
-cd hello
-doll run          # 1 + 1 = 2
+doll hello        # makes hello.doll and runs it: 1 + 1 = 2
+doll run hello.doll
 ```
 
 Nothing else is needed: no Rust and no C compiler. The

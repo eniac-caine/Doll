@@ -236,7 +236,10 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name)?;
     let dir = parent.join(name);
     if dir.exists() {
-        return Err(format!("{} already exists.", dir.display()));
+        return Err(format!(
+            "{} already exists, so doll left it alone. Pick another name, such as `doll new {name}_app`.",
+            dir.display()
+        ));
     }
     fs::create_dir_all(&dir).map_err(|e| format!("Can't make {}: {e}.", dir.display()))?;
     let files = [
