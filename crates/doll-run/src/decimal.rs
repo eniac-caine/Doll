@@ -424,7 +424,10 @@ impl Dec {
     }
 
     pub fn is_integer(self) -> bool {
-        self.scale <= 0 || self.coef % 10u128.pow(self.scale.min(38) as u32) == 0
+        self.scale <= 0
+            || self
+                .coef
+                .is_multiple_of(10u128.pow(self.scale.min(38) as u32))
     }
 
     /// The value as a whole number, if it has no fraction and fits in 64 bits.
@@ -473,7 +476,7 @@ impl Dec {
     /// Without trailing zeros after the decimal point.
     fn reduced(self) -> Dec {
         let mut d = self;
-        while d.scale > 0 && d.coef % 10 == 0 && d.coef != 0 {
+        while d.scale > 0 && d.coef.is_multiple_of(10) && d.coef != 0 {
             d.coef /= 10;
             d.scale -= 1;
         }

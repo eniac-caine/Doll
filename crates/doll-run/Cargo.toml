@@ -20,7 +20,7 @@ num-traits = "0.2"
 doll-types = { path = "../doll-types" }
 doll-load = { path = "../doll-load" }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
-rust_xlsxwriter = "0.96.0"
+rust_xlsxwriter = "0.105.0"
 
 [lints]
 workspace = true
