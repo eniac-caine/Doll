@@ -498,20 +498,21 @@ fn paint(text: &str) -> String {
 
 fn colour_allowed() -> bool {
     use std::io::IsTerminal;
-    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
-        || std::env::var("TERM").is_ok_and(|t| t == "dumb")
-        || !std::io::stdout().is_terminal()
-    {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        enable_ansi_support::enable_ansi_support().is_ok()
-    }
-    #[cfg(not(windows))]
-    {
-        true
-    }
+    let wanted = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && !std::env::var("TERM").is_ok_and(|t| t == "dumb")
+        && std::io::stdout().is_terminal();
+    wanted && terminal_shows_colour()
+}
+
+/// Windows consoles show colour once asked to.
+#[cfg(windows)]
+fn terminal_shows_colour() -> bool {
+    enable_ansi_support::enable_ansi_support().is_ok()
+}
+
+#[cfg(not(windows))]
+fn terminal_shows_colour() -> bool {
+    true
 }
 
 /// " Doll files here: a.doll, b.doll" for an error message, or "" when there are none.
