@@ -1,0 +1,13 @@
+// hello.doll: your first Doll program.
+// Change anything you like, then run it again with:  doll run hello.doll
+
+show "1 + 1 =", 1 + 1;
+
+// Money stays exact. No floating-point jump scares.
+latte is 4.50 USD;
+show "3 lattes:", latte * 3;
+show "0.1 + 0.2 =", 0.1 + 0.2;
+
+// Doll checks your maths before anything runs.
+// Take the // off the next line and run it again to see:
+// oops is 10 USD + 5 EUR;

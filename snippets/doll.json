@@ -1,0 +1,81 @@
+{
+  "formula": {
+    "prefix": "formula",
+    "body": [
+      "formula ${1:name}(${2:amount} as ${3:money}) {",
+      "    answer ${0:$2};",
+      "}"
+    ],
+    "description": "A formula"
+  },
+  "record": {
+    "prefix": "record",
+    "body": [
+      "record ${1:Name} {",
+      "    ${2:field} as ${3:money};$0",
+      "}"
+    ],
+    "description": "A record"
+  },
+  "choice": {
+    "prefix": "choice",
+    "body": [
+      "choice ${1:Status} is ${2:active}, ${3:closed};"
+    ],
+    "description": "A choice"
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:what it checks}\" {",
+      "    expect ${0:1 + 1 == 2};",
+      "}"
+    ],
+    "description": "A test"
+  },
+  "if": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} {",
+      "    $0",
+      "}"
+    ],
+    "description": "if"
+  },
+  "ifelse": {
+    "prefix": "ifo",
+    "body": [
+      "if ${1:condition} {",
+      "    $2",
+      "} otherwise {",
+      "    $0",
+      "}"
+    ],
+    "description": "if \u2026 otherwise"
+  },
+  "foreach": {
+    "prefix": "for",
+    "body": [
+      "for each ${1:item} in ${2:items} {",
+      "    $0",
+      "}"
+    ],
+    "description": "for each"
+  },
+  "repeat": {
+    "prefix": "repeat",
+    "body": [
+      "repeat ${1:12} times {",
+      "    $0",
+      "}"
+    ],
+    "description": "repeat"
+  },
+  "read": {
+    "prefix": "read",
+    "body": [
+      "${1:rows} are read from \"${2:data.csv}\" as ${3:Row} in ${4:USD} or stop;"
+    ],
+    "description": "Read a CSV, Excel or SQLite file"
+  }
+}

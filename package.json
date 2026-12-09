@@ -1,0 +1,151 @@
+{
+  "name": "doll",
+  "displayName": "Doll",
+  "description": "The Doll programming language for money: colours, problems as you type, hover, completion, go to definition, formatting and a run button.",
+  "version": "0.6.2",
+  "publisher": "eniac-caine",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eniac-caine/Doll"
+  },
+  "homepage": "https://github.com/eniac-caine/Doll/blob/main/docs/getting-started.md",
+  "bugs": {
+    "url": "https://github.com/eniac-caine/Doll/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Snippets"
+  ],
+  "keywords": [
+    "doll",
+    "finance",
+    "money",
+    "decimal",
+    "language server"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "doll",
+        "aliases": [
+          "Doll",
+          "doll"
+        ],
+        "extensions": [
+          ".doll"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file.png",
+          "dark": "./images/file.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "doll",
+        "scopeName": "source.doll",
+        "path": "./syntaxes/doll.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "doll",
+        "path": "./snippets/doll.json"
+      }
+    ],
+    "configuration": {
+      "title": "Doll",
+      "properties": {
+        "doll.path": {
+          "type": "string",
+          "default": "",
+          "description": "Where the doll command is. Leave empty to find it on PATH or in ~/.doll/bin."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[doll]": {
+        "editor.formatOnSave": true,
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
+      }
+    },
+    "commands": [
+      {
+        "command": "doll.run",
+        "title": "Run this file",
+        "category": "Doll",
+        "icon": "$(play)"
+      },
+      {
+        "command": "doll.test",
+        "title": "Run this file's tests",
+        "category": "Doll",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "doll.restartServer",
+        "title": "Restart the language server",
+        "category": "Doll"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "doll.run",
+          "when": "resourceLangId == doll",
+          "group": "navigation@1"
+        },
+        {
+          "command": "doll.test",
+          "when": "resourceLangId == doll",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "doll.run",
+          "when": "editorLangId == doll"
+        },
+        {
+          "command": "doll.test",
+          "when": "editorLangId == doll"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "doll.run",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId == doll"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "esbuild src/extension.js --bundle --platform=node --format=cjs --external:vscode --minify --outfile=dist/extension.js",
+    "test:grammar": "node test/grammar.test.js",
+    "test:editor": "npm run build && node test/runTest.js",
+    "test": "npm run test:grammar && npm run test:editor",
+    "package": "npm run build && vsce package --no-dependencies --out doll.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.1.0"
+  }
+}
