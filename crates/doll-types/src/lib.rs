@@ -9,6 +9,7 @@ mod data;
 mod library;
 mod maths;
 mod speed;
+mod tables;
 mod ty;
 
 pub use ty::{Currency, Ty};
@@ -208,6 +209,8 @@ enum NameKind {
     Item,
     /// A formula input.
     Input,
+    /// Inside a list phrase such as `where`: `it`, or a field of the item.
+    PerItem,
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +221,9 @@ struct Binding {
     /// `with N decimals`, if declared.
     decimals: Option<u32>,
     places: Option<u32>,
+    /// For a field inside a list phrase: where the value it hides is named, if the
+    /// program has a value with the same name outside the phrase.
+    shadows: Option<Span>,
 }
 
 #[derive(Clone, Copy)]
@@ -669,6 +675,7 @@ impl<'p> Checker<'p> {
                     kind,
                     span: name.span,
                     decimals,
+                    shadows: None,
                     places: match decimals {
                         Some(n) => Some(stored_places(&val.ty, n)),
                         None => val.places,
@@ -787,7 +794,7 @@ impl<'p> Checker<'p> {
                 format!("`{n}` counts the loop, so it can't be changed."),
                 "use a separate value that `starts at` something".to_string(),
             ),
-            NameKind::Item => (
+            NameKind::Item | NameKind::PerItem => (
                 format!("`{n}` stands for each item of the list in turn, so it can't be changed."),
                 "use a separate value that `starts at` something".to_string(),
             ),
@@ -838,6 +845,7 @@ impl<'p> Checker<'p> {
                     kind,
                     span: name.span,
                     decimals: None,
+                    shadows: None,
                 },
             )]
         } else {
@@ -1085,6 +1093,7 @@ impl<'p> Checker<'p> {
                 }
                 return true;
             }
+            StmtKind::Write(w) => self.write_data(w, stmt.span),
             StmtKind::Show(values) => {
                 if self.formula.is_some() {
                     self.problem_help(
@@ -1368,6 +1377,7 @@ impl<'p> Checker<'p> {
                         kind: NameKind::Input,
                         span: p.name.span,
                         decimals,
+                        shadows: None,
                     },
                 )
             })
@@ -1658,6 +1668,19 @@ impl<'p> Checker<'p> {
             ExprKind::YesNo(_) => Val::of(Ty::YesNo),
             ExprKind::Name(n) => match self.lookup(n) {
                 Some(b) => {
+                    if let Some(hidden) = b.shadows {
+                        self.shadowed_name(n, hidden, e.span);
+                    }
+                    // A value brought in from another file, written with the same name as
+                    // a field of the item.
+                    let plain = doll_syntax::display_name(n);
+                    if plain != *n
+                        && self
+                            .lookup(&plain)
+                            .is_some_and(|p| p.kind == NameKind::PerItem)
+                    {
+                        self.shadowed_name(&plain, b.span, e.span);
+                    }
                     self.fact(e.span, b.ty.describe(), Some(b.span));
                     self.note_read(n, e.span);
                     Val::exact(b.ty, b.places)
@@ -1958,6 +1981,10 @@ impl<'p> Checker<'p> {
             | ExprKind::MatrixOp { .. }
             | ExprKind::Signal { .. } => self.maths_expr(e),
             ExprKind::Read(r) => self.read_data(r, e.span),
+            ExprKind::Where { .. }
+            | ExprKind::Sorted { .. }
+            | ExprKind::Grouped { .. }
+            | ExprKind::Each { .. } => self.list_phrase(e),
             ExprKind::Date { .. } => Val::of(Ty::Date),
             ExprKind::DateShift {
                 amount, unit, date, ..
@@ -2115,6 +2142,9 @@ impl<'p> Checker<'p> {
     }
 
     fn field(&mut self, v: Val, field: &Name, span: Span) -> Val {
+        if let Ty::Group { key, item } = &v.ty {
+            return self.group_field(key, item, field, v.places);
+        }
         let (record, currency) = match v.ty {
             Ty::Record { name, currency } => (name, currency),
             Ty::Unknown => return Val::unknown(),
@@ -2314,6 +2344,10 @@ impl<'p> Checker<'p> {
         };
         if kind == Aggregate::Count {
             return Val::exact(Ty::Whole, Some(0));
+        }
+        // An empty list has no first or last item.
+        if matches!(kind, Aggregate::First | Aggregate::Last) {
+            return Val::exact(Ty::Maybe(Box::new(elem)), list.places);
         }
         if matches!(kind, Aggregate::Largest | Aggregate::Smallest) && elem == Ty::Date {
             return Val::of(Ty::Maybe(Box::new(Ty::Date)));

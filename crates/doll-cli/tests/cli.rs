@@ -509,3 +509,74 @@ fn lsp_answers_an_editor() {
     drop(input);
     assert!(server.wait().unwrap().success());
 }
+
+#[test]
+fn write_makes_files_that_read_back_exactly() {
+    let dir = Scratch::new("write");
+    dir.file(
+        "sales.csv",
+        "month,region,amount,discount,paid\n2026-01-31,EU,\"1,200.50\",5%,yes\n2026-02-28,US,0.10,,no\n2026-03-31,\"Rivera, A.\",123456789012345678.25,2.5%,yes\n",
+    );
+    let program = dir.file(
+        "main.doll",
+        r#"record Sale {
+    month as date;
+    region as text;
+    amount as money with 2 decimals;
+    discount as percent or missing;
+    paid as yes_no;
+}
+sales are read from "sales.csv" as Sale in EUR or stop;
+ranked are sales sorted by amount descending;
+write ranked to "out/ranked.csv";
+write ranked to "out/ranked.xlsx" sheet "Ranked";
+write ranked to "out/shop.db" table "ranked";
+write sales where amount > 1_000_000_000_000_000_000 EUR to "out/none.db" table "none";
+write each amount in sales to "out/amounts.tsv" column "amount";
+files are "out/ranked.csv", "out/ranked.xlsx";
+for each file in files {
+    back are read from file as Sale in EUR or stop;
+    show count of back, total of amount in back, (first of back or stop).region;
+}
+back are read from "out/shop.db" as Sale in EUR table "ranked" or stop;
+show total of amount in back, (last of back or stop).discount;
+none are read from "out/none.db" as Sale in EUR table "none" or stop;
+show count of none;
+"#,
+    );
+    let out = doll(&["run", program.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let total = "123456789012346878.85 EUR";
+    assert_eq!(
+        text(&out.stdout),
+        format!("3 {total} Rivera, A.\n3 {total} Rivera, A.\n{total} missing\n0\n")
+    );
+    let csv = std::fs::read_to_string(dir.0.join("out/ranked.csv")).unwrap();
+    assert_eq!(
+        csv.lines().take(2).collect::<Vec<_>>(),
+        [
+            "month,region,amount,discount,paid",
+            "2026-03-31,\"Rivera, A.\",123456789012345678.25,2.5%,yes"
+        ]
+    );
+    let tsv = std::fs::read_to_string(dir.0.join("out/amounts.tsv")).unwrap();
+    assert_eq!(tsv, "amount\n1200.50\n0.10\n123456789012345678.25\n");
+    // Nothing is left half-written.
+    let leftovers: Vec<_> = std::fs::read_dir(dir.0.join("out"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("doll-writing"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    // A workbook with other sheets isn't replaced, and the program says why.
+    let again = dir.file(
+        "again.doll",
+        "xs are 1, 2;\nwrite xs to \"out/ranked.xlsx\" sheet \"Other\";\n",
+    );
+    let out = doll(&["run", again.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(err.contains("also has the sheet \"Ranked\""), "{err}");
+    assert!(dir.0.join("out/ranked.xlsx").exists());
+}

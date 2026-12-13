@@ -1,0 +1,57 @@
+// sales_tables.doll: works with a table of sales as a whole, without loops.
+// The data is data/sales.csv, the same file sales_report.doll reads.
+
+choice Status is paid, open, overdue;
+
+record Sale {
+    month as date;
+    region as text;
+    amount as money with 2 decimals;
+    discount as percent or missing;
+    status as Status;
+}
+
+sales are read from "data/sales.csv" as Sale in EUR or stop;
+
+// `where` keeps the items for which a condition is yes. Inside it, each field of
+// the record can be used by its name.
+large are sales where amount > 10_000 EUR;
+show "Large sales:", count of large;                               // 4
+
+// `total of amount in …` adds up one field.
+show "North total:", total of amount in sales where region == "North";
+show "Not yet paid:", total of amount in sales where status != paid;
+
+// `sorted by` puts the items in order; `then` breaks ties.
+show "Biggest first:";
+for each sale in sales sorted by amount descending {
+    show " ", sale.month, sale.region, sale.amount;
+}
+
+// `first of` is missing for an empty list, so it needs a fallback.
+biggest is first of sales sorted by amount descending or stop;
+show "Biggest sale:", biggest.region, biggest.amount;
+show "Any refunds?", count of sales where amount < 0 EUR;
+
+// `grouped by` makes one group per value, in the order they first appear.
+show "By region:";
+for each area in sales grouped by region {
+    show " ", area.key, count of area.items, total of amount in area.items;
+}
+
+// `each … in` works out a calculation for every item. An empty discount cell is
+// missing, so it counts as no discount.
+discounts are each round amount * (discount or else 0%) to 2 decimals in sales;
+show "Discounts given:", total of discounts;
+show "Average discount:", average of (discount or else 0%) in sales;
+
+test "the phrases agree with a loop" {
+    total starts at 0 EUR;
+    for each sale in sales {
+        if sale.region == "North" {
+            add sale.amount to total;
+        }
+    }
+    expect total == total of amount in sales where region == "North";
+    expect count of (sales sorted by region then month) == count of sales;
+}

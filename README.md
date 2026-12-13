@@ -23,11 +23,12 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.6 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.7 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
-> reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)), `realtime`
+> reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)), filtering,
+> sorting and grouping tables and writing them back to those files, `realtime`
 > formulas, parallel loops, native code for number formulas and the
 > `maths`, `stats`, `random`, `finance`, `matrix` and `signal` libraries
 > ([docs/library.md](docs/library.md)) all work. Features marked for later versions in the [roadmap](#roadmap) are
@@ -81,6 +82,7 @@ Nothing else is needed: no Rust and no C compiler. The
 - [Dates](#dates)
 - [Maths](#maths)
 - [Modules and packages](#modules-and-packages)
+- [Working with tables](#working-with-tables)
 - [Safety model](#safety-model)
 - [Deliberately left out](#deliberately-left-out)
 - [How Doll is compiled](#how-doll-is-compiled)
@@ -506,6 +508,55 @@ test "loan payment matches the bank's figure" {
 
 ---
 
+## Working with tables
+
+Once data is read, phrases work on the whole list at once. Inside them, each field of a
+record can be used by its name, and `it` is the item itself.
+
+```doll
+large are sales where amount > 10_000 EUR;
+show total of amount in sales where region == "North";      // 44750.00 EUR
+
+for each sale in sales sorted by amount descending then month {
+    show sale.region, sale.amount;
+}
+
+biggest is first of sales sorted by amount descending or stop;   // `first of` may be missing
+
+for each area in sales grouped by region {
+    show area.key, count of area.items, total of amount in area.items;
+}
+
+discounts are each round amount * (discount or else 0%) to 2 decimals in sales;
+```
+
+| Phrase | Gives |
+|---|---|
+| `list where condition` | the items for which the condition is `yes`, in order |
+| `list sorted by key [descending] then key …` | the items in order; ties keep their order. `list sorted` sorts plain values |
+| `list grouped by key` | one group per value, in the order they first appear; each has `key` and `items` |
+| `each calculation in list` | the calculation for every item |
+| `total of calculation in list` | works for every aggregate: `average of`, `largest of`, `count of`, … |
+| `first of list`, `last of list` | the item, or `missing` if the list is empty |
+
+**Writing** puts a list back into a file, one row per item and one column per field:
+
+```doll
+write large to "out/large.csv";
+write large to "report.xlsx" sheet "Large";
+write large to "shop.db" table "large";
+write each amount in sales to "amounts.csv" column "amount";
+```
+
+Writing never loses a digit. Excel gets real numbers, percentages and dates; a number
+Excel can't hold exactly is written as text. SQLite keeps decimals exact as text, which
+SQL still calculates with. A file is written completely or not at all. A workbook that
+has other sheets is never replaced, and a database only has the named table replaced.
+Reading a written file back gives exactly the same values. The rules are in
+[docs/types.md](docs/types.md) §21.
+
+---
+
 ## Safety model
 
 Doll provides the guarantees Rust is known for. The compiler does the work, so the
@@ -640,7 +691,8 @@ file is given.
 | Calculus and solving | `derivative of` `second derivative of` `gradient of` `integral of` `by` `at` `solve` `minimise` `maximise` |
 | Matrices | `matrix` `identity` `transpose of` `determinant of` `inverse of` `elementwise product of` `dot of` |
 | Modules | `use` `from` `as` `shared` |
-| Data | `read from … as …` `in` `sheet` `table` `query` `column` |
+| Data | `read from … as …` `in` `sheet` `table` `query` `column` `write … to` |
+| Tables | `where` `sorted by` `descending` `then` `grouped by` `each … in` `first of` `last of` `it` |
 | Tests, output | `test` `expect` `show` |
 
 The full specification, including every rule, example and design decision, is in
@@ -658,7 +710,8 @@ The full specification, including every rule, example and design decision, is in
 | **0.4** ✓ | Derivatives, integrals, `solve`, matrices and vectors, convolution |
 | **0.5** ✓ | Packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`); reading CSV, Excel and SQLite data |
 | **0.6** ✓ | Native code for number formulas (Cranelift); safe parallelism; `realtime` formulas |
-| 0.7 | Market data, instruments and risk limits, with one codebase for backtest and live |
+| **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite |
+| 0.8 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 
 ---

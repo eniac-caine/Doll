@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.6)
+# Doll type and run-time rules (version 0.7)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -324,14 +324,70 @@ Sizes are checked when the program runs, and a mismatch names both sizes.
 - A formula can't read data, and neither can a file that other files use (§17): using a
   file never runs anything.
 
-## 21. Speed: `realtime` formulas and parallel loops
+## 21. Tables: `where`, `sorted`, `grouped by`, `each … in` and `write`
+
+In the table, `L` is a `list of T`.
+
+| Phrase | Kind | Notes |
+|---|---|---|
+| `L where c` | `list of T` | the items for which `c` is `yes`, in their order; `c` must be yes/no and can't be missing |
+| `L sorted by k [descending] { then k [descending] }` | `list of T` | ascending unless `descending`; later keys break ties |
+| `L sorted [descending]` | `list of T` | sorts the items themselves; `T` can't be a record |
+| `L grouped by k` | `list of group` | one group per distinct `k`, in the order the values first appear |
+| `each x in L` | `list of X`, where `x` is an `X` | `x` worked out for every item, in order |
+| `aggregate of x in L` | as `aggregate of (each x in L)` | |
+| `first of L`, `last of L` | `T or missing` | missing for an empty list |
+| `g.key`, `g.items` (`g` a group) | the kind of `k`; `list of T` | |
+
+- **Names inside.** While the condition, a key or the `each` calculation is worked
+  out, `it` is the item, and when `T` is a record each of its fields is a name with the
+  field's kind; for a group, `key` and `items` are. Inner phrases name their own items.
+- **No hidden names.** If a field (or `it`) has the same name as a value named outside
+  the phrase and the name is used inside, that is a problem: write `it.field` for the
+  field, or rename the value. This includes values brought in from other files.
+- **Order.** Keys of `sorted by` and `grouped by` must be numbers, money, percentages,
+  text, dates, yes/no or choices, and can't be missing (give a fallback with `or else`).
+  Numbers, money and percentages compare by value, text by its characters (Unicode code
+  points, the same on every machine), dates by time, `no` before `yes`, and choice
+  options in the order they are written. Sorting is stable: items with equal keys keep
+  their order.
+- **Groups.** Keys are equal when their values are: `1.5` and `1.50` share a group. A
+  group's `key` is the value of the first item in it.
+- **`write L to f [sheet "…" | table "…"] [column "…"];`** writes a list as a table:
+  a list of records gives one column per field, named as the field and in the order the
+  record declares them; a list of single values gives one column, called `value` unless
+  `column` names it. Every field, or the single kind, must be one a cell can hold (§20).
+  - `f` must be text; when it is written out it must end in `.csv`, `.tsv`, `.xlsx`,
+    `.db`, `.sqlite` or `.sqlite3`. `sheet` goes only with `.xlsx`; a database needs
+    `table`, and nothing else has tables.
+  - Writing replaces the file, or in a database only that table, and makes missing
+    folders. A workbook that already has other sheets is not replaced: the program stops
+    and says so. A view in a database is not replaced either.
+  - Nothing is ever half-written: files are written to a temporary file and then moved
+    into place; a table is replaced in one transaction.
+  - Values are written as `show` writes them: money with its currency's decimal places
+    but without the code, percentages as `8.25%`, dates as `2026-12-03`, yes/no as `yes`
+    and `no`, choices by name; missing values are empty cells. A text file is UTF-8,
+    with a byte order mark only when it holds characters beyond ASCII, so Excel opens it
+    correctly.
+  - In Excel, numbers, percentages, dates and yes/no are real cells with formats (`0.00`,
+    `0.0%`, `yyyy-mm-dd`). A number Excel can't hold exactly, beyond about 15 digits, is
+    written as text so no digit is lost. In SQLite, whole numbers and yes/no are
+    `INTEGER`, approximate numbers `REAL`, and decimals, money and percentages (as
+    fractions) `TEXT`, which stays exact and which SQL still calculates with.
+  - Reading the file back with `read from` gives the same values.
+  - A formula can't write data, nor can the items of a loop that run `at the same time`,
+    nor a file that other files use. If writing fails, the program stops with the
+    reason.
+
+## 22. Speed: `realtime` formulas and parallel loops
 
 **`realtime formula`** marks a formula that must always be predictably fast, for hot
 trading paths. Inside it, these are problems:
 
 | Not allowed | Instead |
 |---|---|
-| making a new list or matrix (`are`, `split`, list and matrix phrases, `read from`) | pass lists in as inputs; `total of`, `count of`, `largest of`, `smallest of` and `item … of` read them |
+| making a new list or matrix (`are`, `split`, `where`, `sorted`, `grouped by`, `each … in`, `aggregate of x in list`, matrix phrases, `read from`) | pass lists in as inputs; `total of`, `count of`, `largest of`, `smallest of`, `first of`, `last of` and `item … of` read them |
 | dividing exact numbers, and `average of` on them (it divides) | `whole` numbers with `quotient(…)` and `remainder(…)`, or `approximate` numbers |
 | exact powers (`^` on decimals) | `approximate` numbers |
 | library functions on exact numbers, except `quotient`, `remainder`, `abs`, `min` and `max` | `approximate` numbers |
@@ -351,7 +407,7 @@ result is always exactly what working through them in order gives:
   the problem is the one that item has. Inside a formula, the items are done one at a
   time.
 
-## 22. Running (`doll run` and `doll build`)
+## 23. Running (`doll run` and `doll build`)
 
 The interpreter (`crates/doll-run`) runs programs that passed the checks above. A program
 made by `doll build` uses the same interpreter, so it always gives the same results.

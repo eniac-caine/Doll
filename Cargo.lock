@@ -354,6 +354,7 @@ version = "0.6.2"
 dependencies = [
  "calamine",
  "rusqlite",
+ "rust_xlsxwriter",
 ]
 
 [[package]]

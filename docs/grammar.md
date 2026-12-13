@@ -1,4 +1,4 @@
-# Doll grammar: version 0.6
+# Doll grammar: version 0.7
 
 This document defines exactly which programs version 0.6 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
@@ -139,7 +139,8 @@ statement = use
           | fail
           | record
           | choice
-          | show ;
+          | show
+          | write ;
 
 binding      = NAME "is" expr [ decimals ] ";" ;
 list_binding = NAME "are" expr { "," expr } ";" ;
@@ -169,6 +170,8 @@ field    = NAME "as" type [ decimals ] ";" ;
 choice   = "choice" NAME "is" NAME { "," NAME } ";" ;
 
 show     = "show" expr { "," expr } ";" ;
+write    = "write" expr "to" primary { write_option } ";" ;
+write_option = ( "sheet" | "table" ) TEXT | "column" TEXT ;
 
 use      = "use" TEXT [ "as" NAME ] ";"
          | "use" NAME [ "as" NAME ] ";"
@@ -187,6 +190,9 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 - `answer` and `fail` may only appear inside a formula; `expect` only inside a test.
 - `shared` goes before a formula (`shared realtime formula …` too), record, choice, or a
   value named with `is` or `are`.
+- `write` starts a statement unless `is`, `are`, `starts`, `becomes`, `(`, `.` or `;`
+  follows it, so `write` stays an ordinary name. Its options may come in any order, each
+  at most once, and only one of `sheet` and `table`; `query` is a problem.
 - `realtime` goes only before `formula`. `at the same time` is four ordinary words after
   the list of a `for each … in`.
 - A statement whose last token is `}`, such as `a is matrix { 2, 1; 1, 3; }`, needs no `;`.
@@ -226,7 +232,7 @@ From lowest to highest:
 | 6 | `*` `/` | left |
 | 7 | `-` (prefix) | — |
 | 8 | `^` | **right**: `2 ^ 3 ^ 2` is `2 ^ 9` |
-| 9 | postfix `as type`, `.field`, call `( … )` | left |
+| 9 | postfix `as type`, `.field`, call `( … )`, list phrases `where`, `sorted`, `grouped by` | left |
 | 10 | primary | — |
 
 Two consequences to note:
@@ -246,7 +252,14 @@ sum        = product { ( "+" | "-" ) product } ;
 product    = unary { ( "*" | "/" ) unary } ;
 unary      = "-" unary | power ;
 power      = postfix [ "^" unary ] ;
-postfix    = primary { "as" type | "." NAME } ;
+postfix    = primary { "as" type | "." NAME | list_phrase } ;
+
+list_phrase = "where" expr
+            | "sorted" ( "by" sort_key { "then" sort_key } | [ direction ] )
+            | "grouped" "by" expr ;
+sort_key    = expr [ direction ] ;
+direction   = "descending" | "ascending" ;
+list_operand = primary { "." NAME | list_phrase } ;
 
 primary    = NUMBER [ CURRENCY ]
            | PERCENT
@@ -258,6 +271,7 @@ primary    = NUMBER [ CURRENCY ]
            | qualified "(" [ expr { "," expr } ] ")"
            | qualified "with" NAME or_expr { "," NAME or_expr }
            | "(" expr ")"
+           | "each" expr "in" list_operand
            | phrase ;
 
 qualified  = NAME [ "." NAME ] ;
@@ -285,8 +299,8 @@ phrase read naturally:
 phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "convert" sum "to" CURRENCY "at" primary
        | "split" sum "into" primary
-       | "item" sum "of" primary
-       | aggregate "of" primary
+       | "item" sum "of" list_operand
+       | aggregate "of" ( list_operand | expr "in" list_operand )
        | "value" "of" primary
        | ( "year" | "month" | "day" ) "of" primary
        | "days" "between" sum "and" sum
@@ -341,6 +355,7 @@ read_option = "in" CURRENCY
 
 mode      = "half" "up" | "up" | "down" ;
 aggregate = "total" | "average" | "largest" | "smallest" | "count" | "median"
+          | "first" | "last"
           | "standard" "deviation" | "variance" | "range" | "quartiles" ;
 ```
 
@@ -362,12 +377,35 @@ So `30 days after invoice_date` and `n * 2 months before d` read as written, and
 | `value of price as approximate` | `(value of price) as approximate` |
 | `convert 100 USD to EUR at rate * 1.01` | `(convert 100 USD to EUR at rate) * 1.01`; write `at (rate * 1.01)` if that's meant |
 
-`largest of` and `smallest of` give a value that might be missing, since an empty
-list has no largest item.
+`largest of`, `smallest of`, `first of` and `last of` give a value that might be
+missing, since an empty list has no largest or first item.
+
+**List phrases.** `where`, `sorted` and `grouped by` come after a list, and `each … in`
+before one. Their calculations (the condition, each sort key, the group key and the
+`each` calculation) are worked out for every item; inside them `it` is the item and
+each field of a record item can be used by its name ([types.md](types.md) §21).
+
+- The condition of `where`, a sort key and a group key end at `or else`, `or stop`, and
+  at another `where`, `sorted`, `then`, `descending`, `ascending` or `grouped`, so the
+  phrases chain and a fallback applies to the whole: `first of sales where region ==
+  "EU" sorted by amount descending or stop`. Brackets start a fresh calculation, where
+  these words have their usual meaning: `customers where (discount or else 0%) > 1%`.
+- The calculation of `each … in` ends at `in`, so it may hold `or else`.
+- `aggregate of X in L` is `aggregate of (each X in L)`: `total of price * quantity in
+  orders`. When no `in` follows, the operand is a `list_operand`, so `total of a + b` is
+  `(total of a) + b` as before.
+- The words `where`, `sorted`, `grouped`, `then`, `descending`, `ascending`, `first`,
+  `last` and `it` are not reserved, so they remain ordinary names elsewhere.
+
+| You write | It means |
+|---|---|
+| `total of amount in sales where region == "EU"` | `total of (each amount in (sales where region == "EU"))` |
+| `count of sales where amount > 1 USD + fee` | counts the sales over `1 USD + fee` |
+| `first of xs sorted or stop` | `(first of (xs sorted)) or stop` |
 
 ### 5.4 Reserved for later versions
 
-No forms are reserved in version 0.6.
+No forms are reserved in version 0.7.
 
 ---
 

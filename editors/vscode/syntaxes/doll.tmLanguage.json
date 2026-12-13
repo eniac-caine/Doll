@@ -121,7 +121,7 @@
       "patterns": [
         {
           "name": "constant.language.doll",
-          "match": "\\b(yes|no|missing|pi|today)\\b"
+          "match": "\\b(yes|no|missing|pi|today|it)\\b"
         },
         {
           "name": "keyword.control.doll",
@@ -133,7 +133,11 @@
         },
         {
           "name": "keyword.other.doll",
-          "match": "\\b(is|are|starts|at|becomes|add|subtract|to|from|as|of|with|round|convert|show|formula|record|choice|split|decimals|times|by|between|into|in)\\b"
+          "match": "\\b(first|last)\\b(?=\\s+of\\b)"
+        },
+        {
+          "name": "keyword.other.doll",
+          "match": "\\b(is|are|starts|at|becomes|add|subtract|to|from|as|of|with|round|convert|show|formula|record|choice|split|decimals|times|by|between|into|in|where|sorted|grouped|descending|ascending|then|write)\\b"
         }
       ]
     },

@@ -216,6 +216,18 @@ show "Sales:", count of sales;
 
 CSV, Excel and SQLite files work the same way. See [packages.md](packages.md) §2.
 
+Then work with the whole table at once, and write the result to a new file:
+
+```doll
+north are sales where region == "North" sorted by amount descending;
+show "North total:", total of amount in north;
+
+write north to "north.xlsx" sheet "North";
+```
+
+`where`, `sorted by`, `grouped by` and `each … in` are explained in the
+[README](../README.md#working-with-tables).
+
 ## 8. Sharing your program
 
 ```

@@ -570,6 +570,11 @@ impl Ctx<'_, '_> {
             }
             StmtKind::Test { body, .. } => self.block(body),
             StmtKind::Use(_) => {}
+            StmtKind::Write(w) => {
+                w.folder = self.folder.clone();
+                self.expr(&mut w.value);
+                self.expr(&mut w.path);
+            }
         }
     }
 
@@ -791,6 +796,26 @@ impl Ctx<'_, '_> {
                 r.folder = self.folder.clone();
                 self.expr(&mut r.path);
                 self.ty(&mut r.ty);
+            }
+            ExprKind::Where { list, condition } => {
+                self.expr(list);
+                self.expr(condition);
+            }
+            ExprKind::Sorted { list, keys } => {
+                self.expr(list);
+                for k in keys {
+                    if let Some(key) = &mut k.key {
+                        self.expr(key);
+                    }
+                }
+            }
+            ExprKind::Grouped { list, key } => {
+                self.expr(list);
+                self.expr(key);
+            }
+            ExprKind::Each { value, list } => {
+                self.expr(list);
+                self.expr(value);
             }
             ExprKind::Number(_)
             | ExprKind::Money { .. }

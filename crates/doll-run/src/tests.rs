@@ -321,3 +321,44 @@ fn money_never_silently_loses_a_cent() {
         "33.33333333333333333333333333333333 USD\n",
     );
 }
+
+#[test]
+fn list_phrases() {
+    let data = "choice Level is low, high;\nrecord Row { name as text; amount as decimal; level as Level; }\nrows are (Row with name \"b\", amount 1.50, level high), (Row with name \"a\", amount 2, level low), (Row with name \"c\", amount 1.5, level high);\n";
+    let shown = |body: &str| output(&format!("{data}{body}")).expect("runs");
+    assert_eq!(shown("show count of rows where amount > 1.6;"), "1\n");
+    // Stable: equal keys keep their order. Choices sort in the order they are written.
+    assert_eq!(
+        shown("show each name in rows sorted by amount;"),
+        "b, c, a\n"
+    );
+    assert_eq!(
+        shown("show each name in rows sorted by level descending then name;"),
+        "b, c, a\n"
+    );
+    assert_eq!(
+        shown("show each name in rows sorted by name descending;"),
+        "c, b, a\n"
+    );
+    // 1.50 and 1.5 are the same number, so they share a group.
+    assert_eq!(
+        shown("for each g in rows grouped by amount { show g.key, count of g.items; }"),
+        "1.5 2\n2 1\n"
+    );
+    assert_eq!(shown("show first of rows where amount > 5;"), "missing\n");
+    assert_eq!(shown("show (last of rows or stop).name;"), "c\n");
+    assert_eq!(shown("show total of amount * 2 in rows;"), "10\n");
+    assert_eq!(
+        shown("xs are 1, 3, 2;\nshow xs sorted descending;"),
+        "3, 2, 1\n"
+    );
+    assert_eq!(
+        shown("names are each name in rows;\nshow names where it != \"a\" sorted;"),
+        "b, c\n"
+    );
+    // Nested phrases: the inner one works on its own items.
+    assert_eq!(
+        shown("show count of rows where amount > (average of amount in rows);"),
+        "1\n"
+    );
+}

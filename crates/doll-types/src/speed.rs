@@ -210,7 +210,9 @@ impl<'p> Checker<'p> {
                 Aggregate::Total
                 | Aggregate::Count
                 | Aggregate::Largest
-                | Aggregate::Smallest => None,
+                | Aggregate::Smallest
+                | Aggregate::First
+                | Aggregate::Last => None,
                 Aggregate::Average if !exact => None,
                 Aggregate::Average => Some((
                     format!("`{f}` is realtime, so it can't use `average of` on exact numbers: it divides."),

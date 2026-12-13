@@ -2,7 +2,8 @@
 
 This document describes packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`,
 `doll update`) and reading data with `read from`. The kind rules for `read from` are in
-[types.md](types.md) §20, and its grammar is in [grammar.md](grammar.md) §5.3.
+[types.md](types.md) §20, and its grammar is in [grammar.md](grammar.md) §5.3. Writing
+tables back to these files with `write … to` (Doll 0.7) is in [types.md](types.md) §21.
 
 ## 1. Packages
 

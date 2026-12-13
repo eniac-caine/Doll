@@ -11,14 +11,14 @@ pub(crate) const DATABASES: &[&str] = &["db", "sqlite", "sqlite3"];
 pub(crate) const TEXT_TABLES: &[&str] = &["csv", "tsv"];
 
 /// The ending of a path, in lower case.
-fn ending(path: &str) -> Option<String> {
+pub(crate) fn ending(path: &str) -> Option<String> {
     let name = path.rsplit(['/', '\\']).next()?;
     let (_, ext) = name.rsplit_once('.')?;
     Some(ext.to_ascii_lowercase())
 }
 
 /// Whether a single cell can become this kind.
-fn readable(t: &Ty) -> bool {
+pub(crate) fn readable(t: &Ty) -> bool {
     match t {
         Ty::Maybe(inner) => readable(inner),
         Ty::Decimal

@@ -80,6 +80,20 @@ registry.loadGrammar("source.doll").then((g) => {
     "1_000": "constant.numeric.doll",
   });
 
+  // Phrases for tables; `first` is a plain name unless `of` follows it.
+  expect(g, "top is first of sales where it > 1 USD sorted by amount descending;", {
+    first: "keyword.other.doll",
+    where: "keyword.other.doll",
+    it: "constant.language.doll",
+    sorted: "keyword.other.doll",
+    descending: "keyword.other.doll",
+  });
+  expect(g, 'first is 5; write sales grouped by region to "out.csv";', {
+    first: "source.doll",
+    write: "keyword.other.doll",
+    grouped: "keyword.other.doll",
+  });
+
   // Every Doll keyword is coloured: the list comes from the compiler's source.
   const token = fs.readFileSync(path.join(__dirname, "../../../crates/doll-syntax/src/token.rs"), "utf8");
   const block = token.slice(token.indexOf("keywords! {"));

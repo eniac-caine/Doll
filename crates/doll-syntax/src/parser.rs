@@ -49,6 +49,7 @@ pub fn parse_at(source: &str, base: usize) -> Parsed {
         nesting: 0,
         item_index: 0,
         no_record: 0,
+        per_item: 0,
     };
     let program = p.program();
     p.diagnostics.sort_by_key(|d| d.span.start);
@@ -83,6 +84,10 @@ struct Parser<'a> {
     /// Above zero where `name with …` belongs to a phrase, as in `convolve a with b`,
     /// rather than making a record.
     no_record: usize,
+    /// Above zero inside a calculation worked out for each item of a list phrase, such
+    /// as the condition of `where`. There, `or else`, `or stop`, `where`, `sorted` and
+    /// `grouped` belong to the phrase, not to the calculation, unless inside brackets.
+    per_item: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -391,6 +396,7 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Show) => self.show_stmt()?,
             T::Keyword(K::Add) => self.add_stmt()?,
             T::Keyword(K::Subtract) => self.subtract_stmt()?,
+            T::Name if self.at_word("write") && self.write_follows() => self.write_stmt()?,
             T::Name => self.name_stmt()?,
 
             T::Keyword(K::Realtime) => {
@@ -803,6 +809,82 @@ impl<'a> Parser<'a> {
         Ok(StmtKind::Show(items))
     }
 
+    /// Whether `write` here starts a `write … to` statement rather than naming a value
+    /// called `write`.
+    fn write_follows(&self) -> bool {
+        !matches!(
+            self.nth_kind(1),
+            T::Keyword(K::Is | K::Are | K::Starts | K::Becomes) | T::LParen | T::Dot | T::Semicolon
+        )
+    }
+
+    /// `write sales to "out.csv" [sheet "…" | table "…"] [column "…"];`
+    fn write_stmt(&mut self) -> PResult<StmtKind> {
+        let help = "write `write sales to \"sales.csv\";`: the list, `to`, then the file.";
+        self.advance();
+        let value = self.expr()?;
+        self.expect_word("to", Some(help))?;
+        let path = self.primary()?;
+        let mut data = WriteData {
+            value,
+            path,
+            place: None,
+            column: None,
+            folder: String::new(),
+            item_kind: std::sync::OnceLock::new(),
+        };
+        loop {
+            if !matches!(self.nth_kind(1), T::Text(_)) {
+                break;
+            }
+            let word = self.text(&self.peek().clone());
+            let place = match word {
+                "sheet" => Some(ReadPlace::Sheet),
+                "table" => Some(ReadPlace::Table),
+                "column" => None,
+                "query" => {
+                    return Err(self.error_here(
+                        "`write` can't use a query: it writes a whole table.",
+                        Some("write `table \"name\"` to say which table to fill."),
+                    ));
+                }
+                _ => break,
+            };
+            let start = self.advance().span.start;
+            let T::Text(name) = self.advance().kind else {
+                unreachable!("checked above")
+            };
+            match place {
+                Some(place) => {
+                    if let Some((before, _)) = data.place {
+                        return Err(self.error(
+                            self.span_from(start),
+                            format!(
+                                "This already says `{}`, so it can't also say `{}`.",
+                                before.word(),
+                                place.word()
+                            ),
+                            Some("data goes to one sheet or one table"),
+                        ));
+                    }
+                    data.place = Some((place, name));
+                }
+                None => {
+                    if data.column.is_some() {
+                        return Err(self.error(
+                            self.span_from(start),
+                            "The column is given twice.",
+                            None,
+                        ));
+                    }
+                    data.column = Some(name);
+                }
+            }
+        }
+        self.expect_semicolon();
+        Ok(StmtKind::Write(Box::new(data)))
+    }
+
     fn add_stmt(&mut self) -> PResult<StmtKind> {
         self.advance();
         let amount = self.expr()?;
@@ -1150,6 +1232,9 @@ impl<'a> Parser<'a> {
     fn or_expr(&mut self) -> PResult<Expr> {
         let mut left = self.and_expr()?;
         while self.at_kw(K::Or) {
+            if self.per_item > 0 && matches!(self.nth_kind(1), T::Keyword(K::Else | K::Stop)) {
+                break;
+            }
             match self.nth_kind(1) {
                 T::Keyword(K::Else) => {
                     self.advance();
@@ -1367,10 +1452,171 @@ impl<'a> Parser<'a> {
                         field,
                     },
                 };
+            } else if self.per_item == 0
+                && let Some(next) = self.list_phrase(e.clone())?
+            {
+                e = next;
             } else {
                 return Ok(e);
             }
         }
+    }
+
+    /// The operand of `total of`, `item … of` and other phrases on lists: a value, its
+    /// fields, and the list phrases after it, as in `total of sales where amount > 0 USD`.
+    fn list_operand(&mut self) -> PResult<Expr> {
+        let saved = std::mem::take(&mut self.per_item);
+        let result = self.list_operand_inner();
+        self.per_item = saved;
+        result
+    }
+
+    fn list_operand_inner(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            if *self.kind() == T::Dot {
+                self.advance();
+                let field = self.expect_name("a field name after `.`")?;
+                e = Expr {
+                    span: Span::new(e.span.start, field.span.end),
+                    kind: ExprKind::Field {
+                        value: Box::new(e),
+                        field,
+                    },
+                };
+            } else if let Some(next) = self.list_phrase(e.clone())? {
+                e = next;
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    /// A calculation worked out for each item of a list phrase.
+    fn per_item_expr(&mut self) -> PResult<Expr> {
+        self.per_item += 1;
+        let e = self.expr();
+        self.per_item -= 1;
+        e
+    }
+
+    /// `where …`, `sorted [by …]` or `grouped by …` after the list `list`, if one comes
+    /// next.
+    fn list_phrase(&mut self, list: Expr) -> PResult<Option<Expr>> {
+        let start = list.span.start;
+        let kind = if self.at_word("where") {
+            self.advance();
+            let condition = self.per_item_expr()?;
+            ExprKind::Where {
+                list: Box::new(list),
+                condition: Box::new(condition),
+            }
+        } else if self.at_word("sorted") {
+            self.advance();
+            let mut keys = Vec::new();
+            if self.at_word("by") {
+                self.advance();
+                loop {
+                    let key = self.per_item_expr()?;
+                    let descending = self.sort_direction();
+                    keys.push(SortKey {
+                        key: Some(Box::new(key)),
+                        descending,
+                    });
+                    if self.at_word("then") {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            } else {
+                let descending = self.sort_direction();
+                keys.push(SortKey {
+                    key: None,
+                    descending,
+                });
+            }
+            ExprKind::Sorted {
+                list: Box::new(list),
+                keys,
+            }
+        } else if self.at_word("grouped") {
+            self.advance();
+            self.expect_word(
+                "by",
+                Some("write `sales grouped by region`: one group for each region."),
+            )?;
+            let key = self.per_item_expr()?;
+            ExprKind::Grouped {
+                list: Box::new(list),
+                key: Box::new(key),
+            }
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Expr {
+            kind,
+            span: self.span_from(start),
+        }))
+    }
+
+    /// `descending` or `ascending` after a sort key; ascending if neither is written.
+    fn sort_direction(&mut self) -> bool {
+        if self.at_word("descending") {
+            self.advance();
+            true
+        } else {
+            if self.at_word("ascending") {
+                self.advance();
+            }
+            false
+        }
+    }
+
+    /// A calculation that ends at `in`, such as in `each … in`: there `or else` can't
+    /// be mistaken for a fallback of the whole phrase.
+    fn calculation_before_in(&mut self) -> PResult<Expr> {
+        let saved = std::mem::take(&mut self.per_item);
+        let e = self.expr();
+        self.per_item = saved;
+        e
+    }
+
+    /// `each amount * 2 in sales`, after `each`.
+    fn each_phrase(&mut self) -> PResult<ExprKind> {
+        let help = "write `each amount in sales`: the calculation, `in`, then the list.";
+        let value = self.calculation_before_in()?;
+        self.expect_word("in", Some(help))?;
+        let list = self.list_operand()?;
+        Ok(ExprKind::Each {
+            value: Box::new(value),
+            list: Box::new(list),
+        })
+    }
+
+    /// The list of an aggregate such as `total of`: `total of sales`, or
+    /// `total of amount in sales`, which works out `amount` for each item first.
+    fn aggregate_operand(&mut self) -> PResult<Expr> {
+        // A whole calculation, if `in` and a list follow it: `total of price * quantity
+        // in orders`. Otherwise just the list, so `total of a + b` is `(total of a) + b`.
+        let saved = (self.pos, self.diagnostics.len());
+        let first = match self.calculation_before_in() {
+            Ok(e) if self.at_word("in") => e,
+            _ => {
+                self.pos = saved.0;
+                self.diagnostics.truncate(saved.1);
+                return self.list_operand();
+            }
+        };
+        self.advance();
+        let list = self.list_operand()?;
+        Ok(Expr {
+            span: Span::new(first.span.start, list.span.end),
+            kind: ExprKind::Each {
+                value: Box::new(first),
+                list: Box::new(list),
+            },
+        })
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -1407,7 +1653,10 @@ impl<'a> Parser<'a> {
             }
             T::LParen => {
                 self.advance();
-                let inner = self.expr()?;
+                let saved = std::mem::take(&mut self.per_item);
+                let inner = self.expr();
+                self.per_item = saved;
+                let inner = inner?;
                 if *self.kind() != T::RParen {
                     let found = self.describe_current();
                     return Err(self.error(
@@ -1422,6 +1671,10 @@ impl<'a> Parser<'a> {
                     kind: inner.kind,
                     span: self.span_from(start),
                 });
+            }
+            T::Keyword(K::Each) => {
+                self.advance();
+                self.each_phrase()?
             }
             T::Keyword(K::Round) => self.round_phrase()?,
             T::Keyword(K::Convert) => self.convert_phrase()?,
@@ -1536,7 +1789,7 @@ impl<'a> Parser<'a> {
             self.advance();
             self.advance();
             self.advance();
-            let list = self.primary()?;
+            let list = self.aggregate_operand()?;
             return Ok(ExprKind::Aggregate {
                 kind: Aggregate::StandardDeviation,
                 list: Box::new(list),
@@ -1586,7 +1839,7 @@ impl<'a> Parser<'a> {
             if let Some(kind) = Aggregate::from_word(word) {
                 self.advance();
                 self.advance();
-                let list = self.primary()?;
+                let list = self.aggregate_operand()?;
                 return Ok(ExprKind::Aggregate {
                     kind,
                     list: Box::new(list),
@@ -1616,7 +1869,7 @@ impl<'a> Parser<'a> {
                 });
             }
             if word != "item" && self.item_index == 0 {
-                let help = "the phrases include `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `item … of`, `value of`, `year of` and `transpose of`.";
+                let help = "the phrases include `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `first of`, `last of`, `item … of`, `value of`, `year of` and `transpose of`.";
                 return Err(self.error(
                     t.span,
                     format!("`{word} of …` isn't something Doll knows."),
@@ -1654,7 +1907,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect_kw(K::Of, Some("write `item 1 of payments`."))?;
-            let list = self.primary()?;
+            let list = self.list_operand()?;
             return Ok(ExprKind::Item {
                 index: Box::new(index),
                 list: Box::new(list),
@@ -1690,7 +1943,10 @@ impl<'a> Parser<'a> {
             let mut args = Vec::new();
             if *self.kind() != T::RParen {
                 loop {
-                    args.push(self.expr()?);
+                    let saved = std::mem::take(&mut self.per_item);
+                    let arg = self.expr();
+                    self.per_item = saved;
+                    args.push(arg?);
                     if *self.kind() == T::Comma {
                         self.advance();
                     } else {
@@ -2301,7 +2557,9 @@ fn starts_value(kind: &T) -> bool {
             | T::LParen
             | T::Minus
             | T::Date
-            | T::Keyword(K::Yes | K::No | K::Missing | K::Not | K::Round | K::Convert | K::Split)
+            | T::Keyword(
+                K::Yes | K::No | K::Missing | K::Not | K::Round | K::Convert | K::Split | K::Each
+            )
     )
 }
 
@@ -2335,6 +2593,84 @@ mod tests {
             .into_iter()
             .map(|d| d.message)
             .collect()
+    }
+
+    // ----- list phrases and write -----
+
+    #[test]
+    fn list_phrases_group_as_people_read_them() {
+        assert_eq!(
+            expr("sales where amount > 100 USD"),
+            "(where sales (> amount 100 USD))"
+        );
+        assert_eq!(
+            expr("sales where region == \"EU\" sorted by amount descending then region"),
+            "(sorted (where sales (== region \"EU\")) amount desc region)"
+        );
+        assert_eq!(expr("prices sorted descending"), "(sorted prices it desc)");
+        assert_eq!(expr("sales grouped by region"), "(grouped sales region)");
+        assert_eq!(
+            expr("each amount * 2 in sales"),
+            "(each (* amount 2) sales)"
+        );
+        // The phrase belongs to the list inside `total of`, and `or stop` to the whole.
+        assert_eq!(
+            expr("total of sales where amount > 0 USD"),
+            "(total (where sales (> amount 0 USD)))"
+        );
+        assert_eq!(
+            expr("total of amount in sales where region == \"EU\""),
+            "(total (each amount (where sales (== region \"EU\"))))"
+        );
+        assert_eq!(
+            expr("first of sales sorted by amount descending or stop"),
+            "(or-stop (first (sorted sales amount desc)))"
+        );
+        assert_eq!(
+            expr("count of customers where (discount or else 0%) > 1%"),
+            "(count (where customers (> (or-else discount 0%) 1%)))"
+        );
+        assert_eq!(expr("total of g.items"), "(total (. g items))");
+        assert_eq!(
+            expr("total of price * quantity in orders where open"),
+            "(total (each (* price quantity) (where orders open)))"
+        );
+        assert_eq!(expr("total of a + b"), "(+ (total a) b)");
+        assert_eq!(
+            expr("average of discount or else 0% in sales or else 0%"),
+            "(or-else (average (each (or-else discount 0%) sales)) 0%)"
+        );
+        // Inside brackets a list phrase works on its own list.
+        assert_eq!(
+            expr("customers where id == (first of ids sorted)"),
+            "(where customers (== id (first (sorted ids it))))"
+        );
+    }
+
+    #[test]
+    fn words_of_list_phrases_are_still_names() {
+        assert_eq!(expr("first + sorted"), "(+ first sorted)");
+        ok("write is 5; where starts at 1; where becomes where + write;");
+    }
+
+    #[test]
+    fn write_statements() {
+        let program = ok(
+            "write sales where amount > 0 USD to \"out/sales.xlsx\" sheet \"Big\"; write prices to \"p.db\" table \"prices\" column \"price\";",
+        );
+        let StmtKind::Write(w) = &program.statements[0].kind else {
+            panic!("expected write");
+        };
+        assert_eq!(w.value.to_sexpr(), "(where sales (> amount 0 USD))");
+        assert_eq!(w.path.to_sexpr(), "\"out/sales.xlsx\"");
+        assert_eq!(w.place, Some((ReadPlace::Sheet, "Big".into())));
+        let StmtKind::Write(w) = &program.statements[1].kind else {
+            panic!("expected write");
+        };
+        assert_eq!(w.place, Some((ReadPlace::Table, "prices".into())));
+        assert_eq!(w.column.as_deref(), Some("price"));
+        assert!(problems("write sales to \"a.db\" query \"x\";")[0].contains("query"));
+        assert!(problems("write sales \"a.csv\";")[0].contains("`to`"));
     }
 
     // ----- expressions -----

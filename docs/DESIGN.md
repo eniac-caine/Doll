@@ -1390,7 +1390,8 @@ The compiler is written in Rust and makes native code with Cranelift. MIT licenc
 | **0.4** ✓ | Calculus (`derivative of`, `integral of`), `solve`, `minimise`, matrices and vectors, module `matrix`, module `signal` (convolution) |
 | **0.5** ✓ | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`, `doll update`; reading CSV, Excel and SQLite data: `sales are read from "sales.xlsx" as Sale in USD or stop;` ([packages.md](packages.md)) |
 | **0.6** ✓ | Native machine code (Cranelift) for formulas on `whole`, `approximate` and `yes_no` numbers, in `doll run` and built programs alike; parallel work (`for each loan in loans at the same time`), safe by design and giving the same result as working in order; `realtime` formulas |
-| 0.7 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
+| **0.7** ✓ | Tables: `where`, `sorted by … then …`, `grouped by`, `each … in`, `first of`, `last of`, aggregates over a calculation (`total of amount in sales`); writing CSV, TSV, Excel and SQLite with `write … to`, exactly and never half-written ([types.md](types.md) §21) |
+| 0.8 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
 | Later | Public package registry; native code for every kind (decimals, money, lists) and ahead-of-time compilation through LLVM; optimisation with several variables, complex numbers and a public FFT |
 | 1.0 | Frozen language, full test suite, published speed comparisons with C++, Rust, Java and COBOL |
 

@@ -44,6 +44,11 @@ pub enum Ty {
     Choice(String),
     /// A value that might be missing.
     Maybe(Box<Ty>),
+    /// One group of `grouped by`: the `key` its items share, and those `items`.
+    Group {
+        key: Box<Ty>,
+        item: Box<Ty>,
+    },
     /// The answer of a formula that can fail. It must be handled with `or else` or
     /// `or stop` straight away.
     Fallible(Box<Ty>),
@@ -75,6 +80,9 @@ impl Ty {
             Ty::Record { name, .. } => format!("a `{name}` record"),
             Ty::Choice(name) => format!("a `{name}` option"),
             Ty::Maybe(t) => format!("{} that might be missing", t.describe()),
+            Ty::Group { key, item } => {
+                format!("a group of {} by {}", item.plural(), key.describe())
+            }
             Ty::Fallible(t) => format!("{} from a formula that can fail", t.describe()),
             Ty::Unknown => "a value".into(),
         }
@@ -98,6 +106,7 @@ impl Ty {
             Ty::Record { name, .. } => format!("`{name}` records"),
             Ty::Choice(name) => format!("`{name}` options"),
             Ty::Maybe(t) => format!("{} that might be missing", t.plural()),
+            Ty::Group { item, .. } => format!("groups of {}", item.plural()),
             Ty::Fallible(t) => format!("{} from formulas that can fail", t.plural()),
             Ty::Unknown => "values".into(),
         }
@@ -121,6 +130,10 @@ impl Ty {
             Ty::List(t) => Ty::List(Box::new(t.with_currency(currency))),
             Ty::Matrix(t) => Ty::Matrix(Box::new(t.with_currency(currency))),
             Ty::Maybe(t) => Ty::Maybe(Box::new(t.with_currency(currency))),
+            Ty::Group { key, item } => Ty::Group {
+                key: Box::new(key.with_currency(currency)),
+                item: Box::new(item.with_currency(currency)),
+            },
             other => other.clone(),
         }
     }
@@ -131,6 +144,7 @@ impl Ty {
             Ty::Money(c) => Some(c),
             Ty::Record { currency, .. } => currency.as_ref(),
             Ty::List(t) | Ty::Maybe(t) | Ty::Matrix(t) => t.currency(),
+            Ty::Group { key, item } => item.currency().or_else(|| key.currency()),
             _ => None,
         }
     }

@@ -37,6 +37,34 @@ pub fn run() -> Result<(), String> {
 }
 
 /// What the server can do, as told to the editor.
+/// Words of phrases that aren't reserved, offered with what they do.
+const PHRASES: &[(&str, &str)] = &[
+    (
+        "where",
+        "keeps the items for which a condition is yes: `sales where amount > 100 USD`",
+    ),
+    (
+        "sorted",
+        "puts a list in order: `sales sorted by amount descending`",
+    ),
+    (
+        "grouped",
+        "splits a list into groups: `sales grouped by region`",
+    ),
+    ("descending", "largest first, after `sorted by`"),
+    ("then", "a second sort key: `sorted by region then amount`"),
+    ("first", "the first item, or missing: `first of sales`"),
+    ("last", "the last item, or missing: `last of sales`"),
+    (
+        "it",
+        "each item, inside `where`, `sorted by`, `grouped by` and `each`",
+    ),
+    (
+        "write",
+        "writes a list to a CSV, Excel or SQLite file: `write sales to \"out.csv\";`",
+    ),
+];
+
 fn capabilities() -> ServerCapabilities {
     ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
@@ -395,6 +423,9 @@ impl Server {
         }
         for k in Keyword::ALL {
             items.push(item(k.as_str(), CompletionItemKind::KEYWORD, "keyword"));
+        }
+        for (word, what) in PHRASES {
+            items.push(item(word, CompletionItemKind::KEYWORD, what));
         }
         for f in CORE_FUNCTIONS {
             items.push(item(f, CompletionItemKind::FUNCTION, "built-in formula"));

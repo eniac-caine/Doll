@@ -18,6 +18,7 @@ mod parallel;
 pub mod rng;
 mod signal;
 mod stdlib;
+mod tables;
 mod value;
 
 pub use decimal::{ArithError, Dec, Rounding};
@@ -637,6 +638,7 @@ impl<'p> Interp<'p, '_> {
                     _ => Err(internal(reason.span)),
                 };
             }
+            StmtKind::Write(w) => self.write_data(w, stmt.span)?,
             StmtKind::Show(values) => {
                 let mut line = String::new();
                 for (i, e) in values.iter().enumerate() {
@@ -892,6 +894,10 @@ impl<'p> Interp<'p, '_> {
                 _ => return Err(internal(span)),
             },
             ExprKind::Construct { record, fields } => self.construct(record, fields, span)?,
+            ExprKind::Where { .. }
+            | ExprKind::Sorted { .. }
+            | ExprKind::Grouped { .. }
+            | ExprKind::Each { .. } => self.list_phrase(e)?,
             ExprKind::Missing => Value::Missing,
             ExprKind::Date { year, month, day } => {
                 Value::Date(dates::from_civil(*year, *month, *day))
@@ -1336,6 +1342,11 @@ impl<'p> Interp<'p, '_> {
     }
 
     fn aggregate(&mut self, kind: Aggregate, items: &[Value], span: Span) -> R<Value> {
+        match kind {
+            Aggregate::First => return Ok(items.first().cloned().unwrap_or(Value::Missing)),
+            Aggregate::Last => return Ok(items.last().cloned().unwrap_or(Value::Missing)),
+            _ => {}
+        }
         if kind == Aggregate::Count {
             return Ok(Value::Whole(items.len() as i64));
         }

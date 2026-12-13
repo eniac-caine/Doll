@@ -780,3 +780,74 @@ fn facts_say_what_names_are_and_where_they_come_from() {
     assert_eq!(at("total", 0).description, "an amount in USD");
     assert_eq!(at("pay", 0).description, "formula `pay`");
 }
+
+#[test]
+fn list_phrases_know_the_fields_of_each_item() {
+    let sale = "record Sale { region as text; amount as money; note as text or missing; }\nsales are Sale with region \"EU\", amount 5 USD, note missing;\n";
+    ok(&format!(
+        "{sale}big are sales where amount > 1 USD and region != \"US\";\nx is total of amount in big;\ny is first of sales sorted by amount descending then region or stop;\nz is y.amount + x;\nfor each g in sales grouped by region {{ t is total of amount in g.items; k is g.key; }}\nnotes are each note or else \"none\" in sales;\nfirst is 1;\nlast is first;\n"
+    ));
+    // A field and a value outside with the same name.
+    one(
+        &format!("{sale}amount is 3;\nbig are sales where amount > 1 USD;\n"),
+        "could be the field of each item or the value named on line 3 | `it.amount`",
+    );
+    ok(&format!(
+        "{sale}amount is 3;\nbig are sales where it.amount > 1 USD;\n"
+    ));
+    one(
+        &format!("{sale}s are sales sorted by note;\n"),
+        "might be missing | `(note or else …)`",
+    );
+    one(
+        &format!("{sale}s are sales sorted;\n"),
+        "no single order of their own | `sorted by region`",
+    );
+    one(&format!("{sale}s are sales where region;\n"), "yes or no");
+    one(
+        &format!("{sale}g are sales grouped by region;\nx is (item 1 of g).total;\n"),
+        "A group has no field called `total`",
+    );
+    one("x is first of 5;", "`first of` needs a list");
+    // `first of` may be missing.
+    one(
+        &format!("{sale}y is (first of sales).amount;\n"),
+        "might be missing",
+    );
+}
+
+#[test]
+fn writing_data_is_checked() {
+    let sale = "record Sale { region as text; amount as money; }\nsales are Sale with region \"EU\", amount 5 USD;\n";
+    ok(&format!(
+        "{sale}write sales to \"out/sales.csv\";\nwrite sales to \"book.xlsx\" sheet \"EU\";\nwrite sales to \"shop.db\" table \"sales\";\nwrite each amount in sales to \"amounts.tsv\" column \"amount\";\n"
+    ));
+    one(
+        &format!("{sale}write sales to \"x.json\";\n"),
+        "it writes CSV, Excel and SQLite files",
+    );
+    one(
+        &format!("{sale}write sales to \"x.db\";\n"),
+        "Say which table",
+    );
+    one(
+        &format!("{sale}write sales to \"x.csv\" table \"t\";\n"),
+        "has no tables",
+    );
+    one(
+        &format!("{sale}write sales to \"x.csv\" column \"c\";\n"),
+        "isn't needed",
+    );
+    one("write 5 to \"x.csv\";", "`write` writes a list");
+    one(
+        &format!("{sale}for each s in sales at the same time {{ write sales to \"x.csv\"; }}\n"),
+        "run at the same time",
+    );
+    let p = problems(&format!(
+        "{sale}formula f(x as decimal) {{ write sales to \"x.csv\"; answer x; }}\n"
+    ));
+    assert!(
+        p.iter().any(|m| m.contains("A formula can't write data")),
+        "{p:#?}"
+    );
+}

@@ -1,11 +1,15 @@
 //! Reads tables of data for `read from` in Doll programs: CSV and TSV text files,
-//! spreadsheets (Excel and OpenDocument) and SQLite databases.
+//! spreadsheets (Excel and OpenDocument) and SQLite databases. Writes them for
+//! `write … to` (see [`write()`]).
 //!
 //! Every format becomes the same [`Table`]: column names and rows of [`Cell`]s. Numbers
 //! are kept as decimal text, so the interpreter turns them into exact decimals and no
 //! digit is lost on the way. The interpreter decides what each cell must be.
 
 mod csv;
+mod write;
+
+pub use write::{Kind, Out, write};
 
 use std::path::Path;
 

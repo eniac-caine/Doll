@@ -100,6 +100,34 @@ pub enum StmtKind {
     Expect(Expr),
     /// `show a, b;`
     Show(Vec<Expr>),
+    /// `write sales to "out.csv" [sheet "…" | table "…"] [column "…"];`
+    Write(Box<WriteData>),
+}
+
+/// What `write … to` writes, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteData {
+    /// The list to write: records (one row each) or single values (one column).
+    pub value: Expr,
+    /// The file: text, relative to the file that contains the statement.
+    pub path: Expr,
+    /// `sheet "…"` or `table "…"`.
+    pub place: Option<(ReadPlace, String)>,
+    /// `column "…"`: the column name for a list of single values.
+    pub column: Option<String>,
+    /// The folder of the file that contains the statement, with `/` separators; empty
+    /// for the current folder. Filled in by the loader.
+    pub folder: String,
+    /// The kind of each item, filled in by the type checker, so that even an empty list
+    /// is written with the right columns.
+    pub item_kind: std::sync::OnceLock<TypeKind>,
+}
+
+/// One key of `sorted by`: a calculation on each item, or the item itself when `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    pub key: Option<Box<Expr>>,
+    pub descending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,6 +379,42 @@ pub enum ExprKind {
     /// `read from "sales.csv" as Sale [in USD] [sheet "…" | table "…" | query "…"]
     /// [column "…"]`
     Read(Box<ReadData>),
+    /// `sales where amount > 100 USD`: the items for which the condition is `yes`.
+    Where {
+        list: Box<Expr>,
+        condition: Box<Expr>,
+    },
+    /// `sales sorted by amount descending then region`, or `prices sorted`.
+    Sorted {
+        list: Box<Expr>,
+        keys: Vec<SortKey>,
+    },
+    /// `sales grouped by region`: a list of groups, each with a `key` and its `items`.
+    Grouped {
+        list: Box<Expr>,
+        key: Box<Expr>,
+    },
+    /// `each amount * 2 in sales`: the calculation worked out for every item.
+    Each {
+        value: Box<Expr>,
+        list: Box<Expr>,
+    },
+}
+
+impl ExprKind {
+    /// The list a list phrase works through, and the calculations worked out for each
+    /// of its items, where a record's fields and `it` name the item.
+    pub fn per_item(&self) -> Option<(&Expr, Vec<&Expr>)> {
+        match self {
+            ExprKind::Where { list, condition } => Some((list, vec![condition])),
+            ExprKind::Sorted { list, keys } => {
+                Some((list, keys.iter().filter_map(|k| k.key.as_deref()).collect()))
+            }
+            ExprKind::Grouped { list, key } => Some((list, vec![key])),
+            ExprKind::Each { value, list } => Some((list, vec![value])),
+            _ => None,
+        }
+    }
 }
 
 /// What `read from` reads, and how.
@@ -630,6 +694,10 @@ pub enum Aggregate {
     Range,
     /// Module `stats`: the three quartiles as a list.
     Quartiles,
+    /// The first item, or missing for an empty list.
+    First,
+    /// The last item, or missing for an empty list.
+    Last,
 }
 
 impl Aggregate {
@@ -644,6 +712,8 @@ impl Aggregate {
             "variance" => Aggregate::Variance,
             "range" => Aggregate::Range,
             "quartiles" => Aggregate::Quartiles,
+            "first" => Aggregate::First,
+            "last" => Aggregate::Last,
             _ => return None,
         })
     }
@@ -660,6 +730,8 @@ impl Aggregate {
             Aggregate::Variance => "variance",
             Aggregate::Range => "range",
             Aggregate::Quartiles => "quartiles",
+            Aggregate::First => "first",
+            Aggregate::Last => "last",
         }
     }
 
@@ -923,6 +995,24 @@ impl Expr {
                 }
                 s.push(')');
                 s
+            }
+            ExprKind::Where { list, condition } => {
+                format!("(where {} {})", list.to_sexpr(), condition.to_sexpr())
+            }
+            ExprKind::Sorted { list, keys } => {
+                let mut s = format!("(sorted {}", list.to_sexpr());
+                for k in keys {
+                    let key = k.key.as_ref().map_or("it".into(), |e| e.to_sexpr());
+                    let _ = write!(s, " {key}{}", if k.descending { " desc" } else { "" });
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::Grouped { list, key } => {
+                format!("(grouped {} {})", list.to_sexpr(), key.to_sexpr())
+            }
+            ExprKind::Each { value, list } => {
+                format!("(each {} {})", value.to_sexpr(), list.to_sexpr())
             }
             ExprKind::NextRandom {
                 distribution,
