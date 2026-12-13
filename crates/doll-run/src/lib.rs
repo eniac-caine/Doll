@@ -19,6 +19,7 @@ pub mod rng;
 mod signal;
 mod stdlib;
 mod tables;
+mod text;
 mod value;
 
 pub use decimal::{ArithError, Dec, Rounding};
@@ -877,6 +878,10 @@ impl<'p> Interp<'p, '_> {
                 };
                 self.aggregate(*kind, &items, span)?
             }
+            ExprKind::TextOf(inner) => match self.expr(inner)? {
+                Value::Jet(j) => Value::Text(Arc::from(j.value.to_string())),
+                v => Value::Text(Arc::from(v.to_string())),
+            },
             ExprKind::ValueOf(inner) => match self.expr(inner)? {
                 Value::Money(d, _) => Value::Decimal(d),
                 Value::Jet(j) => match &j.value {
@@ -1440,6 +1445,9 @@ impl<'p> Interp<'p, '_> {
         span: Span,
     ) -> R<Value> {
         use Value::*;
+        if let (Text(a), Text(b)) = (&l, &r) {
+            return Ok(Text(Arc::from(format!("{a}{b}"))));
+        }
         if matches!(l, Matrix(_)) || matches!(r, Matrix(_)) {
             return self.matrix_binary(op, l, r, l_lit, r_lit, span);
         }

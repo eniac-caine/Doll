@@ -119,6 +119,27 @@ pub const MODULES: &[Module] = &[
         prelude: "",
     },
     Module {
+        name: "text",
+        functions: &[
+            own("length", "text"),
+            own("upper", "text"),
+            own("lower", "text"),
+            own("trim", "text"),
+            own("contains", "text"),
+            own("starts_with", "text"),
+            own("ends_with", "text"),
+            own("replace", "text"),
+            own("left", "text"),
+            own("right", "text"),
+            own("pad_left", "text"),
+            own("pad_right", "text"),
+            own("join", "text"),
+            own("parts", "text"),
+            own("thousands", "text"),
+        ],
+        prelude: "",
+    },
+    Module {
         name: "finance",
         functions: &[
             own("pmt", "finance"),
@@ -162,8 +183,7 @@ shared record Installment {
 ];
 
 /// Standard modules that later versions add.
-pub const LATER_MODULES: &[(&str, &str)] =
-    &[("dates", "a later version"), ("text", "a later version")];
+pub const LATER_MODULES: &[(&str, &str)] = &[("dates", "a later version")];
 
 pub fn module(name: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.name == name)

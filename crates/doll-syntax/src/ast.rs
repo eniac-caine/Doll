@@ -272,6 +272,8 @@ pub enum ExprKind {
     },
     /// `value of money`
     ValueOf(Box<Expr>),
+    /// `text of x`: the value written as `show` writes it.
+    TextOf(Box<Expr>),
     /// `record.field`
     Field {
         value: Box<Expr>,
@@ -831,6 +833,7 @@ impl Expr {
                 format!("({} {})", kind.word(), list.to_sexpr())
             }
             ExprKind::ValueOf(e) => format!("(value {})", e.to_sexpr()),
+            ExprKind::TextOf(e) => format!("(text {})", e.to_sexpr()),
             ExprKind::Field { value, field } => format!("(. {} {})", value.to_sexpr(), field.text),
             ExprKind::Construct { record, fields } => {
                 let mut s = format!("(new {}", record.text);

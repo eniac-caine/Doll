@@ -1851,6 +1851,12 @@ impl<'a> Parser<'a> {
                 let inner = self.primary()?;
                 return Ok(ExprKind::ValueOf(Box::new(inner)));
             }
+            if word == "text" {
+                self.advance();
+                self.advance();
+                let inner = self.list_operand()?;
+                return Ok(ExprKind::TextOf(Box::new(inner)));
+            }
             let part = match word {
                 "year" => Some(DatePart::Year),
                 "month" => Some(DatePart::Month),
@@ -1869,7 +1875,7 @@ impl<'a> Parser<'a> {
                 });
             }
             if word != "item" && self.item_index == 0 {
-                let help = "the phrases include `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `first of`, `last of`, `item … of`, `value of`, `year of` and `transpose of`.";
+                let help = "the phrases include `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `first of`, `last of`, `item … of`, `value of`, `text of`, `year of` and `transpose of`.";
                 return Err(self.error(
                     t.span,
                     format!("`{word} of …` isn't something Doll knows."),
@@ -2636,6 +2642,10 @@ mod tests {
             "(total (each (* price quantity) (where orders open)))"
         );
         assert_eq!(expr("total of a + b"), "(+ (total a) b)");
+        assert_eq!(
+            expr("\"Total: \" + text of sale.amount + \"!\""),
+            "(+ (+ \"Total: \" (text (. sale amount))) \"!\")"
+        );
         assert_eq!(
             expr("average of discount or else 0% in sales or else 0%"),
             "(or-else (average (each (or-else discount 0%) sales)) 0%)"

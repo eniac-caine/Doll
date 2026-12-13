@@ -302,6 +302,7 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "item" sum "of" list_operand
        | aggregate "of" ( list_operand | expr "in" list_operand )
        | "value" "of" primary
+       | "text" "of" list_operand
        | ( "year" | "month" | "day" ) "of" primary
        | "days" "between" sum "and" sum
        | "is" "business" "day" primary

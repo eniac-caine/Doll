@@ -220,6 +220,32 @@ of `m` are the variables and its rows the observations; the covariance is the sa
 `exponential average of`, `difference of`, `cumulative total of` and `lag`. Their rules
 are in [types.md](types.md) §19. `decimal` series are worked out exactly.
 
+## Module `text`
+
+`use text;` brings in functions for working with text and laying out reports. Lengths
+and positions count characters, so `"€uro"` has 4. To turn any value into text, write
+`text of x` (always available; it writes the value as `show` does), and join texts with
+`+`: `"Total: " + text of total`.
+
+| Function | Gives |
+|---|---|
+| `length(t)` | the number of characters, a whole number |
+| `upper(t)`, `lower(t)`, `trim(t)` | capitals, small letters, no spaces at either end |
+| `contains(t, part)`, `starts_with(t, part)`, `ends_with(t, part)` | yes or no |
+| `replace(t, old, new)` | every `old` replaced with `new`; `old` can't be empty |
+| `left(t, n)`, `right(t, n)` | the first or last `n` characters (all of `t` if it is shorter) |
+| `pad_left(t, width)`, `pad_right(t, width)` | spaces added before or after to make `width` characters; longer text is never cut |
+| `join(texts, separator)` | a list of texts joined into one |
+| `parts(t, separator)` | `t` split at each separator, as a list; the separator can't be empty |
+| `thousands(x)` | a number, amount or percentage written as `show` does, with its whole part grouped in threes: `1,234,567.50 USD` |
+
+Nothing here rounds: write `round … to 2 decimals` first to show fewer decimals.
+
+```doll
+use text;
+show pad_right(sale.region, 8) + pad_left(thousands(sale.amount), 15);   // North       12,400.00 EUR
+```
+
 ## Calculus, solving and integrals
 
 These are part of the language, not a module ([types.md](types.md) §19).
@@ -245,4 +271,4 @@ These are part of the language, not a module ([types.md](types.md) §19).
 
 | Module | Arrives in |
 |---|---|
-| `dates` (holiday calendars, day-count conventions), `text` | a later version |
+| `dates` (holiday calendars, day-count conventions) | a later version |

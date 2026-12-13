@@ -187,8 +187,11 @@ impl<'p> Checker<'p> {
                 let library = BUILTINS.contains(&name)
                     || doll_syntax::library::split_tagged(name).is_some();
                 if library {
-                    let base = doll_syntax::library::split_tagged(name).map_or(name, |(_, b)| b);
-                    if PLAIN_FUNCTIONS.contains(&base) || !exact {
+                    let (module, base) =
+                        doll_syntax::library::split_tagged(name).unwrap_or(("", name));
+                    if module == "text" {
+                        Some(phrase(base))
+                    } else if PLAIN_FUNCTIONS.contains(&base) || !exact {
                         None
                     } else {
                         Some((
@@ -230,6 +233,7 @@ impl<'p> Checker<'p> {
             ExprKind::NewRandom(_) => Some(phrase("random with seed")),
             ExprKind::NextRandom { .. } => Some(phrase("next … from")),
             ExprKind::Read(_) => Some(phrase("read from")),
+            ExprKind::TextOf(_) => Some(phrase("text of")),
             ExprKind::Split { .. } => Some(phrase("split")),
             ExprKind::MatrixOp { op, .. } => Some(phrase(op.word())),
             _ => None,

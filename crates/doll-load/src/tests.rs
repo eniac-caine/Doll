@@ -216,8 +216,8 @@ fn standard_modules() {
         "There's no standard module called `magic`.",
     );
     one(
-        &[("main.doll", "use text;")],
-        "Module `text` isn't available yet: it arrives in Doll a later version.",
+        &[("main.doll", "use dates;")],
+        "Module `dates` isn't available yet: it arrives in Doll a later version.",
     );
     one(
         &[("main.doll", "rng starts at random with seed 1;")],

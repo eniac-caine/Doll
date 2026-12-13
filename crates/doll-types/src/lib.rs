@@ -1971,6 +1971,14 @@ impl<'p> Checker<'p> {
                 let v = self.present(v, value.span);
                 self.field(v, field, value.span)
             }
+            ExprKind::TextOf(inner) => {
+                // Like `show`, a missing value becomes the text `missing`.
+                let v = self.expr(inner);
+                if matches!(v.ty, Ty::Random) {
+                    self.problem("A random generator can't be written as text.", inner.span);
+                }
+                Val::of(Ty::Text)
+            }
             ExprKind::Construct { record, fields } => self.construct(record, fields, e.span),
             ExprKind::Derivative { .. }
             | ExprKind::Gradient { .. }
@@ -2512,6 +2520,23 @@ impl<'p> Checker<'p> {
         if matches!(l.ty, Ty::Matrix(_)) || matches!(r.ty, Ty::Matrix(_)) {
             return self.matrix_arith(op, (&l, ls), (&r, rs), span);
         }
+        // `+` joins two texts.
+        if op == BinaryOp::Add && (l.ty == Ty::Text || r.ty == Ty::Text) {
+            if l.ty == r.ty {
+                return Val::of(Ty::Text);
+            }
+            let (other, os) = if l.ty == Ty::Text { (&r, rs) } else { (&l, ls) };
+            let shown = self.text(os).to_string();
+            self.problem_help(
+                format!(
+                    "Only text can be added to text, but this is {}.",
+                    other.ty.describe()
+                ),
+                os,
+                format!("turn it into text first: `text of {shown}`"),
+            );
+            return Val::unknown();
+        }
         let verb = match op {
             BinaryOp::Add => "add",
             BinaryOp::Subtract => "subtract",
@@ -2537,11 +2562,7 @@ impl<'p> Checker<'p> {
                     ),
                     s,
                 );
-                if v.ty == Ty::Text && op == BinaryOp::Add {
-                    d = d.with_help(
-                        "to show several values together, separate them with commas: `show a, b;`",
-                    );
-                } else if matches!(v.ty, Ty::List(_)) {
+                if matches!(v.ty, Ty::List(_)) {
                     d = d.with_help(
                         "use `total of`, `average of` or `item … of` to work with a list",
                     );

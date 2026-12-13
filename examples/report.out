@@ -1,0 +1,10 @@
+Sales report: 6 sales
+=====================
+2026-07-01  North     12,400.00 EUR  PAID
+2026-07-01  South      9,800.50 EUR  PAID
+2026-08-01  North     15,100.00 EUR  PAID
+2026-08-01  South      7,250.00 EUR  OVERDUE
+2026-09-01  North     17,250.00 EUR  OPEN
+2026-09-01  South     11,900.25 EUR  OPEN
+                               Total 73,700.75 EUR
+Regions: North, South

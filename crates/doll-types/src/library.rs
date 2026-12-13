@@ -35,6 +35,9 @@ enum Arg {
     Dates,
     /// A matrix of numbers.
     Matrix,
+    Text,
+    /// A list of texts.
+    Texts,
 }
 
 /// What a function gives.
@@ -61,6 +64,9 @@ enum Res {
     Matrices,
     /// A list of the first input's element kind.
     MatrixItems,
+    Text,
+    YesNo,
+    Texts,
 }
 
 struct Sig {
@@ -164,6 +170,17 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
         ("matrix", "cholesky" | "eigenvectors") => may_fail(&[A::Matrix], Res::SameMatrix),
         ("matrix", "eigenvalues") => may_fail(&[A::Matrix], Res::MatrixItems),
         ("matrix", "lu" | "qr" | "svd") => sig(&[A::Matrix], Res::Matrices),
+        // text
+        ("text", "length") => sig(&[A::Text], Res::Whole),
+        ("text", "upper" | "lower" | "trim") => sig(&[A::Text], Res::Text),
+        ("text", "contains" | "starts_with" | "ends_with") => sig(&[A::Text, A::Text], Res::YesNo),
+        ("text", "replace") => sig(&[A::Text, A::Text, A::Text], Res::Text),
+        ("text", "left" | "right" | "pad_left" | "pad_right") => {
+            sig(&[A::Text, A::Whole], Res::Text)
+        }
+        ("text", "join") => sig(&[A::Texts, A::Text], Res::Text),
+        ("text", "parts") => sig(&[A::Text, A::Text], Res::Texts),
+        ("text", "thousands") => sig(&[A::Amount], Res::Text),
         _ => return None,
     })
 }
@@ -186,6 +203,8 @@ fn describe_arg(arg: Arg) -> &'static str {
         Arg::Moneys => "a list of amounts of money",
         Arg::Dates => "a list of dates",
         Arg::Matrix => "a matrix of numbers",
+        Arg::Text => "text",
+        Arg::Texts => "a list of texts",
     }
 }
 
@@ -226,6 +245,8 @@ fn fits(arg: Arg, v: &Val) -> bool {
             Ty::Unknown => true,
             _ => false,
         },
+        Arg::Text => matches!(t, Ty::Text | Ty::Unknown),
+        Arg::Texts => item(t, &|i| matches!(i, Ty::Text | Ty::Unknown)),
     }
 }
 
@@ -363,6 +384,9 @@ impl<'p> Checker<'p> {
                 _ => Ty::Unknown,
             },
             Res::Percents => Ty::List(Box::new(Ty::Percent)),
+            Res::Text => Ty::Text,
+            Res::YesNo => Ty::YesNo,
+            Res::Texts => Ty::List(Box::new(Ty::Text)),
             Res::Installments => Ty::List(Box::new(Ty::Record {
                 name: tagged("Installment", "finance"),
                 currency: Some(currency.clone().unwrap_or(Currency::Input)),

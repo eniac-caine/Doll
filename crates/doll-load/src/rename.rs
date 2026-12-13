@@ -674,9 +674,10 @@ impl Ctx<'_, '_> {
                 }
                 self.expr(list);
             }
-            ExprKind::ValueOf(inner) | ExprKind::OrStop(inner) | ExprKind::BusinessDay(inner) => {
-                self.expr(inner)
-            }
+            ExprKind::ValueOf(inner)
+            | ExprKind::TextOf(inner)
+            | ExprKind::OrStop(inner)
+            | ExprKind::BusinessDay(inner) => self.expr(inner),
             ExprKind::Field { value, .. } => self.expr(value),
             ExprKind::IsMissing { value, .. } => self.expr(value),
             ExprKind::OrElse { value, fallback } => {

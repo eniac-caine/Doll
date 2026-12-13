@@ -292,10 +292,9 @@ fn builtins() {
 
 #[test]
 fn text_and_yes_no() {
-    one(
-        "x is \"a\" + \"b\";",
-        "You can't add text | separate them with commas",
-    );
+    // `+` joins texts (Doll 0.7).
+    ok("x is \"a\" + \"b\";");
+    one("x is \"a\" - \"b\";", "You can't subtract text");
     one("x is \"a\" < \"b\";", "Only `==` and `!=` work on texts");
     ok("x is \"a\" == \"b\"; y is yes != no; show x, y;");
 }
@@ -849,5 +848,19 @@ fn writing_data_is_checked() {
     assert!(
         p.iter().any(|m| m.contains("A formula can't write data")),
         "{p:#?}"
+    );
+}
+
+#[test]
+fn text_is_built_from_values_and_joined() {
+    ok("x is \"Total: \" + text of 12.5 USD;\nlabel starts at \"a\";\nadd \"b\" to label;\n");
+    one(
+        "x is \"a\" + 5;",
+        "Only text can be added to text, but this is a decimal number | `text of 5`",
+    );
+    one("x is \"a\" * 2;", "You can't multiply text");
+    one(
+        "realtime formula f(n as whole) { answer text of n; }",
+        "can't use `text of`",
     );
 }

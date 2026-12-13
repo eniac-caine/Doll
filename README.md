@@ -555,6 +555,21 @@ has other sheets is never replaced, and a database only has the named table repl
 Reading a written file back gives exactly the same values. The rules are in
 [docs/types.md](docs/types.md) §21.
 
+**Text for reports.** `text of x` writes any value as text, exactly as `show` would, and
+`+` joins texts. Module `text` lines up columns and groups digits:
+
+```doll
+use text;
+title is "Sales report: " + text of count of sales + " sales";
+for each sale in sales {
+    show pad_right(sale.region, 8) + pad_left(thousands(sale.amount), 15);   // North       12,400.00 EUR
+}
+```
+
+Its other functions are `length`, `upper`, `lower`, `trim`, `contains`, `starts_with`,
+`ends_with`, `replace`, `left`, `right`, `join` and `parts`
+([docs/library.md](docs/library.md)).
+
 ---
 
 ## Safety model
@@ -679,7 +694,7 @@ file is given.
 | Purpose | Words |
 |---|---|
 | Values | `is` `are` `starts at` `becomes` `add … to` `subtract … from` |
-| Number kinds | `decimal` `whole` `approximate` `as` `with … decimals` `value of` |
+| Number kinds | `decimal` `whole` `approximate` `as` `with … decimals` `value of` `text of` |
 | Decisions | `if` `otherwise` `check` `when` |
 | Logic | `and` `or` `not` `yes` `no` |
 | Loops | `repeat … times` `for each … from … to` `for each … in` |
@@ -710,7 +725,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.4** ✓ | Derivatives, integrals, `solve`, matrices and vectors, convolution |
 | **0.5** ✓ | Packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`); reading CSV, Excel and SQLite data |
 | **0.6** ✓ | Native code for number formulas (Cranelift); safe parallelism; `realtime` formulas |
-| **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite |
+| **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite; text: `text of`, `+` on texts, module `text` |
 | 0.8 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 

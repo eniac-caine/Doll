@@ -380,6 +380,11 @@ In the table, `L` is a `list of T`.
     nor a file that other files use. If writing fails, the program stops with the
     reason.
 
+**Text.** `text of x` is `text` for a value of any kind but a random generator,
+written exactly as `show` writes it (a missing value is `missing`). `+` on two texts
+joins them; text and any other kind can't be added. `add t to name` works on a text name.
+Module `text` is in [library.md](library.md).
+
 ## 22. Speed: `realtime` formulas and parallel loops
 
 **`realtime formula`** marks a formula that must always be predictably fast, for hot
@@ -393,6 +398,7 @@ trading paths. Inside it, these are problems:
 | library functions on exact numbers, except `quotient`, `remainder`, `abs`, `min` and `max` | `approximate` numbers |
 | calling a formula that isn't `realtime` | mark it `realtime` too |
 | calculus, `solve`, `minimise`, random numbers, `median of` and the other `stats` phrases | |
+| `text of` and the functions of module `text` | build text outside the formula |
 
 **`for each x in list at the same time { … }`** may work on the items in parallel. The
 result is always exactly what working through them in order gives:

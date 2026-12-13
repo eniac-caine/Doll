@@ -1,0 +1,30 @@
+// report.doll: lays out a small sales report as text, with columns that line up.
+
+use text;
+
+choice Status is paid, open, overdue;
+
+record Sale {
+    month as date;
+    region as text;
+    amount as money with 2 decimals;
+    discount as percent or missing;
+    status as Status;
+}
+
+sales are read from "data/sales.csv" as Sale in EUR or stop;
+
+// `text of` writes any value as `show` would; `+` joins texts.
+title is "Sales report: " + text of count of sales + " sales";
+show title;
+show replace(pad_right("", length(title)), " ", "=");
+
+// `pad_right` and `pad_left` line up columns; `thousands` groups digits.
+for each sale in sales sorted by month then region {
+    show pad_right(text of sale.month, 12) + pad_right(sale.region, 8) + pad_left(thousands(sale.amount), 15) + "  " + upper(text of sale.status);
+}
+
+show pad_left("Total " + thousands(total of amount in sales), 50);
+
+areas are sales grouped by region;
+show "Regions:", join(each key in areas, ", ");
