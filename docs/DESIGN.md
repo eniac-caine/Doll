@@ -649,7 +649,7 @@ if late > 0 {
 | `days between a and b` | Number of days (a `whole`) |
 | `year of d`, `month of d`, `day of d` | Parts of a date (each a `whole`) |
 | `today` | Today's date |
-| `is business day d` | Yes if `d` isn't a weekend (holiday calendars: module `dates`, in 0.8) |
+| `is business day d` | Yes if `d` isn't a weekend (holiday calendars: `is_business_day(d, calendar)` in module `dates`) |
 
 ---
 

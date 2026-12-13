@@ -199,7 +199,7 @@ problem too.
 | `1 month after d`, `2 years before d` | the same | a date; the day is kept where it can be, so one month after 31 January is the last day of February |
 | `days between a and b` | two dates | a whole number: `b` minus `a`, negative if `b` is earlier |
 | `year of d`, `month of d`, `day of d` | a date | a whole number |
-| `is business day d` | a date | yes if it is Monday to Friday |
+| `is business day d` | a date | yes if it is Monday to Friday (for holidays too, see module `dates`) |
 | `today` | | today's date (UTC); a formula can't use it |
 
 - Dates can be compared, used in `check` ranges, and found with `largest of` and

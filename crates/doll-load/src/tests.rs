@@ -215,10 +215,10 @@ fn standard_modules() {
         &[("main.doll", "use magic;")],
         "There's no standard module called `magic`.",
     );
-    one(
-        &[("main.doll", "use dates;")],
-        "Module `dates` isn't available yet: it arrives in Doll 0.8.",
-    );
+    ok(&[(
+        "main.doll",
+        "use dates; d is adjust(2026-05-30, euro_target, modified_following); show weekday(d);",
+    )]);
     one(
         &[("main.doll", "rng starts at random with seed 1;")],
         "`random with seed` comes from module `random`. | add `use random;`",

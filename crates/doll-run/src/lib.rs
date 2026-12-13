@@ -8,6 +8,7 @@
 
 pub mod approx;
 mod calculus;
+mod calendars;
 mod data;
 pub mod dates;
 pub mod decimal;

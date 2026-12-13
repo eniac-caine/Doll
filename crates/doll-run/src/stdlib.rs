@@ -264,6 +264,7 @@ pub fn call(module: &str, name: &str, args: &[Value]) -> L<Value> {
         "stats" => stats(name, args),
         "finance" => finance(name, args),
         "text" => crate::text::call(name, args),
+        "dates" => crate::calendars::call(name, args),
         _ => Err(internal()),
     }
 }

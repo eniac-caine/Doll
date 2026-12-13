@@ -220,6 +220,59 @@ of `m` are the variables and its rows the observations; the covariance is the sa
 `exponential average of`, `difference of`, `cumulative total of` and `lag`. Their rules
 are in [types.md](types.md) §19. `decimal` series are worked out exactly.
 
+## Module `dates`
+
+`use dates;` brings in the calendar arithmetic of finance. Every answer depends only on
+the inputs, so it is the same on every machine and every day.
+
+| Function | Gives |
+|---|---|
+| `year_fraction(start, end, basis)` | the fraction of a year between two dates under a day count, an exact decimal |
+| `day_count(start, end, basis)` | the days between them under that day count, a whole number |
+| `is_holiday(d, calendar)` | yes if the calendar is closed on `d` for a holiday (weekends aren't holidays) |
+| `is_business_day(d, calendar)` | yes if `d` is a weekday and not a holiday |
+| `adjust(d, calendar, rule)` | `d` if it is a business day; otherwise moved by the rule |
+| `add_business_days(d, n, calendar)` | `n` business days after `d` (before it for a negative `n`) |
+| `business_days_between(a, b, calendar)` | the business days from `a` up to, but not including, `b`; negative if `b` is before `a` |
+| `holidays(calendar, year)` | the holidays of a year that fall on weekdays, in order |
+| `schedule(start, end, frequency)` | `start`, then every period after it while before `end`, then `end` |
+| `end_of_month(d)`, `start_of_month(d)` | the last or first day of `d`'s month |
+| `weekday(d)` | `monday` … `sunday`, options of the choice `Weekday` |
+| `easter(year)` | Easter Sunday (years 1583 to 9999) |
+
+**Day counts** (`DayCount`):
+
+| Option | Rule |
+|---|---|
+| `act_360` | actual days ÷ 360 |
+| `act_365` | actual days ÷ 365 (ACT/365 Fixed) |
+| `act_act` | ACT/ACT ISDA: the days in each calendar year ÷ that year's length (365 or 366) |
+| `thirty_360` | 30/360 bond basis (ISDA 2006 4.16(f)): a 31st start is the 30th; a 31st end is the 30th when the start is the 30th or 31st |
+| `thirty_e_360` | 30E/360 Eurobond (ISDA 2006 4.16(g)): every 31st is the 30th |
+
+**Calendars** (`Calendar`), each closed on Saturdays and Sundays too:
+
+| Option | Closed on |
+|---|---|
+| `weekends_only` | no holidays |
+| `euro_target` | TARGET2: 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December |
+| `us_federal` | United States federal holidays (5 U.S.C. 6103), Juneteenth from 2021; a Saturday holiday is kept on the Friday, a Sunday one on the Monday |
+| `us_markets` | the New York Stock Exchange: as federal, without Columbus and Veterans Day, with Good Friday, Juneteenth from 2022, and no Friday for a Saturday New Year's Day |
+| `uk_bank` | bank holidays in England and Wales, with substitute days and the one-off changes since 1995 (jubilees, 2020's VE Day, 2022's state funeral, 2023's coronation) |
+
+A **list of dates** works as a calendar too: weekends plus those dates. Use one for a
+market closure no rule predicts, or for an office's own days.
+
+**Business-day rules** (`BusinessDayRule`): `following` (the next business day),
+`preceding` (the one before), `modified_following` (the next, unless that is in the next
+month, then the one before), and `modified_preceding` (the one before, unless that is in
+the month before, then the next).
+
+**Frequencies** (`Frequency`): `weekly`, `monthly`, `quarterly`, `half_yearly`,
+`yearly`. When `start` is the last day of its month, month-based schedules keep to month
+ends: quarterly from 31 January gives 30 April, 31 July, 31 October. To move schedule
+dates to business days: `each adjust(it, euro_target, modified_following) in dates`.
+
 ## Module `text`
 
 `use text;` brings in functions for working with text and laying out reports. Lengths
@@ -266,9 +319,3 @@ These are part of the language, not a module ([types.md](types.md) §19).
   derivatives, for at most 100 steps.
 - **`minimise` and `maximise`** narrow the range by golden section, refine with Newton's
   method on the exact derivative, and compare with both ends of the range.
-
-## Modules that come later
-
-| Module | Arrives in |
-|---|---|
-| `dates` (holiday calendars, day-count conventions) | 0.8 |

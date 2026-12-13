@@ -361,6 +361,27 @@ late is days between due_date and 2027-01-15;    // 13
 
 Doll also provides `months`, `years`, `before`, `today` and `is business day`.
 
+**Finance dates** come with `use dates;`: day counts, holiday calendars, business-day
+rules and payment schedules.
+
+```doll
+use dates;
+
+coupons are schedule(2026-01-31, 2027-01-31, quarterly);      // month ends kept
+paid are each adjust(it, euro_target, modified_following) in coupons;
+fraction is year_fraction(2026-01-30, 2026-04-30, act_360);   // 0.25
+open is is_business_day(2026-04-03, us_markets);             // no: Good Friday
+```
+
+| Choices | Options |
+|---|---|
+| Day counts | `act_360` `act_365` `act_act` (ISDA) `thirty_360` (bond basis) `thirty_e_360` |
+| Calendars | `weekends_only` `euro_target` `us_federal` `us_markets` (NYSE) `uk_bank`, or any list of dates |
+| Business-day rules | `following` `modified_following` `preceding` `modified_preceding` |
+| Frequencies | `weekly` `monthly` `quarterly` `half_yearly` `yearly` |
+
+The functions are in [docs/library.md](docs/library.md#module-dates).
+
 ---
 
 ## Maths

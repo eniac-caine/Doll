@@ -38,6 +38,10 @@ enum Arg {
     Text,
     /// A list of texts.
     Texts,
+    /// A choice of module `dates`, by name.
+    DatesChoice(&'static str),
+    /// A `Calendar` of module `dates`, or a list of holiday dates.
+    Calendar,
 }
 
 /// What a function gives.
@@ -67,6 +71,9 @@ enum Res {
     Text,
     YesNo,
     Texts,
+    Date,
+    Dates,
+    Weekday,
 }
 
 struct Sig {
@@ -104,6 +111,7 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
         A::Exact,
     ];
     const BOND: &[Arg] = &[A::Money, A::Percent, A::Percent, A::Whole, A::Whole];
+    const DAY_COUNT: Arg = A::DatesChoice("DayCount");
     Some(match (module, name) {
         // always available
         ("", "sqrt" | "exp" | "log") => sig(&[A::Real], Res::Real),
@@ -181,6 +189,21 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
         ("text", "join") => sig(&[A::Texts, A::Text], Res::Text),
         ("text", "parts") => sig(&[A::Text, A::Text], Res::Texts),
         ("text", "thousands") => sig(&[A::Amount], Res::Text),
+        // dates
+        ("dates", "year_fraction") => sig(&[A::Date, A::Date, DAY_COUNT], Res::Decimal),
+        ("dates", "day_count") => sig(&[A::Date, A::Date, DAY_COUNT], Res::Whole),
+        ("dates", "is_holiday" | "is_business_day") => sig(&[A::Date, A::Calendar], Res::YesNo),
+        ("dates", "adjust") => sig(
+            &[A::Date, A::Calendar, A::DatesChoice("BusinessDayRule")],
+            Res::Date,
+        ),
+        ("dates", "add_business_days") => sig(&[A::Date, A::Whole, A::Calendar], Res::Date),
+        ("dates", "business_days_between") => sig(&[A::Date, A::Date, A::Calendar], Res::Whole),
+        ("dates", "holidays") => sig(&[A::Calendar, A::Whole], Res::Dates),
+        ("dates", "schedule") => sig(&[A::Date, A::Date, A::DatesChoice("Frequency")], Res::Dates),
+        ("dates", "end_of_month" | "start_of_month") => sig(&[A::Date], Res::Date),
+        ("dates", "weekday") => sig(&[A::Date], Res::Weekday),
+        ("dates", "easter") => sig(&[A::Whole], Res::Date),
         _ => return None,
     })
 }
@@ -205,6 +228,19 @@ fn describe_arg(arg: Arg) -> &'static str {
         Arg::Matrix => "a matrix of numbers",
         Arg::Text => "text",
         Arg::Texts => "a list of texts",
+        Arg::DatesChoice("DayCount") => {
+            "a day count: `act_360`, `act_365`, `act_act`, `thirty_360` or `thirty_e_360`"
+        }
+        Arg::DatesChoice("BusinessDayRule") => {
+            "a rule: `following`, `modified_following`, `preceding` or `modified_preceding`"
+        }
+        Arg::DatesChoice("Frequency") => {
+            "how often: `weekly`, `monthly`, `quarterly`, `half_yearly` or `yearly`"
+        }
+        Arg::DatesChoice(_) => "an option of module `dates`",
+        Arg::Calendar => {
+            "a calendar (`weekends_only`, `euro_target`, `us_federal`, `us_markets`, `uk_bank`) or a list of holiday dates"
+        }
     }
 }
 
@@ -247,6 +283,17 @@ fn fits(arg: Arg, v: &Val) -> bool {
         },
         Arg::Text => matches!(t, Ty::Text | Ty::Unknown),
         Arg::Texts => item(t, &|i| matches!(i, Ty::Text | Ty::Unknown)),
+        Arg::DatesChoice(choice) => match t {
+            Ty::Choice(name) => *name == tagged(choice, "dates"),
+            Ty::Unknown => true,
+            _ => false,
+        },
+        Arg::Calendar => match t {
+            Ty::Choice(name) => *name == tagged("Calendar", "dates"),
+            Ty::List(inner) => matches!(**inner, Ty::Date | Ty::Unknown),
+            Ty::Unknown => true,
+            _ => false,
+        },
     }
 }
 
@@ -385,6 +432,9 @@ impl<'p> Checker<'p> {
             },
             Res::Percents => Ty::List(Box::new(Ty::Percent)),
             Res::Text => Ty::Text,
+            Res::Date => Ty::Date,
+            Res::Dates => Ty::List(Box::new(Ty::Date)),
+            Res::Weekday => Ty::Choice(tagged("Weekday", "dates")),
             Res::YesNo => Ty::YesNo,
             Res::Texts => Ty::List(Box::new(Ty::Text)),
             Res::Installments => Ty::List(Box::new(Ty::Record {

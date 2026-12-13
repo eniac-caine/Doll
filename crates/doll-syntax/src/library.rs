@@ -119,6 +119,34 @@ pub const MODULES: &[Module] = &[
         prelude: "",
     },
     Module {
+        name: "dates",
+        functions: &[
+            own("year_fraction", "dates"),
+            own("day_count", "dates"),
+            own("is_holiday", "dates"),
+            own("is_business_day", "dates"),
+            own("adjust", "dates"),
+            own("add_business_days", "dates"),
+            own("business_days_between", "dates"),
+            own("holidays", "dates"),
+            own("schedule", "dates"),
+            own("end_of_month", "dates"),
+            own("start_of_month", "dates"),
+            own("weekday", "dates"),
+            own("easter", "dates"),
+        ],
+        prelude: "shared choice DayCount is act_360, act_365, act_act, thirty_360, thirty_e_360;
+
+shared choice Calendar is weekends_only, euro_target, us_federal, us_markets, uk_bank;
+
+shared choice BusinessDayRule is following, modified_following, preceding, modified_preceding;
+
+shared choice Frequency is weekly, monthly, quarterly, half_yearly, yearly;
+
+shared choice Weekday is monday, tuesday, wednesday, thursday, friday, saturday, sunday;
+",
+    },
+    Module {
         name: "text",
         functions: &[
             own("length", "text"),
@@ -183,7 +211,7 @@ shared record Installment {
 ];
 
 /// Standard modules that later versions add.
-pub const LATER_MODULES: &[(&str, &str)] = &[("dates", "0.8")];
+pub const LATER_MODULES: &[(&str, &str)] = &[];
 
 pub fn module(name: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.name == name)

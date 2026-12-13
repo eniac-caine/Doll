@@ -1,0 +1,31 @@
+// coupons.doll: the coupons of a bond, with real payment dates and day counts.
+//
+// A 1,000,000 EUR note pays 4% a year, every quarter, on the last day of the month.
+// Payment dates that fall on a weekend or a TARGET holiday move by the modified
+// following rule, and each coupon is the rate times the ACT/360 fraction of the year.
+
+use dates;
+use text;
+
+notional is 1_000_000 EUR;
+rate is 4%;
+
+dates_due are schedule(2026-01-31, 2027-01-31, quarterly);
+paid are each adjust(it, euro_target, modified_following) in dates_due;
+
+show pad_right("due", 12) + pad_right("paid", 12) + pad_left("days", 6) + pad_left("coupon", 16);
+previous starts at item 1 of paid;
+total starts at 0 EUR;
+for each n from 2 to count of paid {
+    pay_date is item n of paid;
+    coupon is round notional * rate * year_fraction(previous, pay_date, act_360) to 2 decimals;
+    show pad_right(text of item n of dates_due, 12) + pad_right(text of pay_date, 12) + pad_left(text of day_count(previous, pay_date, act_360), 6) + pad_left(thousands(coupon), 16);
+    add coupon to total;
+    previous becomes pay_date;
+}
+show pad_left("Total " + thousands(total), 46);
+
+// Dates that moved, and why.
+for each d in dates_due where not is_business_day(it, euro_target) {
+    show text of d + " is a " + text of weekday(d) + ": paid " + text of adjust(d, euro_target, modified_following);
+}
