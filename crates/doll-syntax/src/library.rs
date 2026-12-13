@@ -183,7 +183,7 @@ shared record Installment {
 ];
 
 /// Standard modules that later versions add.
-pub const LATER_MODULES: &[(&str, &str)] = &[("dates", "a later version")];
+pub const LATER_MODULES: &[(&str, &str)] = &[("dates", "0.8")];
 
 pub fn module(name: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.name == name)

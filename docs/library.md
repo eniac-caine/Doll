@@ -271,4 +271,4 @@ These are part of the language, not a module ([types.md](types.md) §19).
 
 | Module | Arrives in |
 |---|---|
-| `dates` (holiday calendars, day-count conventions) | a later version |
+| `dates` (holiday calendars, day-count conventions) | 0.8 |

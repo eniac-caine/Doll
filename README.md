@@ -61,7 +61,7 @@ If VS Code is installed, the installer adds the Doll extension: colours, problem
 type, hover, go to definition, completion, formatting on save and a run button. Other
 editors can use `doll lsp`. The extension is developed on the
 [`vscode` branch](https://github.com/eniac-caine/Doll/tree/vscode) and released on its
-own, with tags such as `vscode-v0.7.1`.
+own, with its own version numbers and tags such as `vscode-v0.1.0`.
 
 Nothing else is needed: no Rust and no C compiler. The
 [Getting started guide](docs/getting-started.md) goes on from there.
@@ -728,8 +728,14 @@ The full specification, including every rule, example and design decision, is in
 | **0.5** ✓ | Packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`); reading CSV, Excel and SQLite data |
 | **0.6** ✓ | Native code for number formulas (Cranelift); safe parallelism; `realtime` formulas |
 | **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite; text: `text of`, `+` on texts, module `text` |
-| 0.8 | Market data, instruments and risk limits, with one codebase for backtest and live |
+| 0.8 | Finance dates: day-count conventions, holiday calendars, business-day rules, payment schedules, timestamps and time zones |
+| 0.9 | Working with Excel and Python: Doll formulas callable from both |
+| 0.10 | Lookups (a table keyed by name or id) and `repeat … until …` with a limit, so every program still ends |
+| 0.11 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
+
+Each version fills one gap and moves the minor number on; fixes go out as patches (0.7.1).
+The VS Code extension has its own numbers (0.1.0, …), so it never changes these.
 
 ---
 

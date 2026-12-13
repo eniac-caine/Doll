@@ -5,7 +5,7 @@ name: Release
 # install.ps1 download. Running the workflow by hand does everything except publishing.
 #
 # The VS Code extension isn't part of this: it is released from the `vscode` branch with
-# tags such as vscode-v0.7.1, and the installers add it from the release `vscode-latest`.
+# tags such as vscode-v0.1.0 and its own version numbers, and the installers add it from the release `vscode-latest`.
 
 on:
   push:

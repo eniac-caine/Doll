@@ -217,7 +217,7 @@ fn standard_modules() {
     );
     one(
         &[("main.doll", "use dates;")],
-        "Module `dates` isn't available yet: it arrives in Doll a later version.",
+        "Module `dates` isn't available yet: it arrives in Doll 0.8.",
     );
     one(
         &[("main.doll", "rng starts at random with seed 1;")],

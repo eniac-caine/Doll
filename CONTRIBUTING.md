@@ -201,9 +201,12 @@ Every contributor is credited in the release notes of the version their work shi
 |---|---|---|
 | Branch | `main` | `vscode` |
 | Version | `Cargo.toml` | `package.json` |
-| Tag | `v0.7.1` | `vscode-v0.7.1` |
+| Numbers | 0.7.x now; 0.8 when the next gap in the [roadmap](README.md#roadmap) is filled | its own, from 0.1.0 |
+| Tag | `v0.7.1` | `vscode-v0.1.0` |
 
-Each has its own CI and release workflow, and neither waits for the other. Language
+Each has its own CI and release workflow, and neither waits for the other. The numbers
+are unrelated on purpose: a language release never needs an extension release, and the
+other way round. Language
 work, including `doll lsp`, goes to `main`; colours, snippets and the extension's code go
 to `vscode` (see `DEVELOPING.md` there). When the language adds words, add their colours
 on `vscode` too.
