@@ -3,4 +3,6 @@ test/**
 node_modules/**
 **/*.map
 .gitignore
+.github/**
+DEVELOPING.md
 *.vsix

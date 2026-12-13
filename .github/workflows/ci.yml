@@ -1,0 +1,48 @@
+name: CI
+
+# The Doll extension for VS Code. It lives on its own branch, `vscode`, with its own
+# version; the language lives on `main`. The tests run against the latest released
+# `doll`, which is what people who install the extension have.
+
+on:
+  push:
+    branches: [vscode]
+  pull_request:
+    branches: [vscode]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test the extension
+    runs-on: ubuntu-latest
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout doesn't support.
+      - name: Check out
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm ci
+      - name: Get the language's keywords from main
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/crates/doll-syntax/src/token.rs" -o "$RUNNER_TEMP/token.rs"
+      - name: Colours
+        env:
+          DOLL_TOKEN_RS: ${{ runner.temp }}/token.rs
+        run: npm run test:grammar
+      - name: Install the latest doll
+        env:
+          DOLL_NO_VSCODE: "1"
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh" | sh
+      - name: In VS Code
+        env:
+          DOLL_PATH: /home/runner/.doll/bin/doll
+        run: xvfb-run -a npm run test:editor
+      - name: Package
+        run: npm run package

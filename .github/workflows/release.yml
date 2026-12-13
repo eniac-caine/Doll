@@ -1,0 +1,87 @@
+name: Release
+
+# Pushing a tag such as vscode-v0.7.1 (made on the `vscode` branch) tests and packages
+# the extension, and publishes it:
+#   - as the GitHub release vscode-v0.7.1, never marked as the latest release, so the
+#     language's installers keep finding the language;
+#   - to the release `vscode-latest`, whose doll-vscode.vsix is always the newest
+#     extension. install.sh and install.ps1 add the extension from there;
+#   - to the VS Code Marketplace and Open VSX, once their tokens are repository secrets
+#     (VSCE_PAT, OVSX_PAT).
+
+on:
+  push:
+    tags: ["vscode-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release the extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - name: Check the tag matches the version
+        run: |
+          version=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json)
+          if [ "vscode-v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "The tag is ${GITHUB_REF_NAME}, but package.json says version $version." >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test
+        env:
+          DOLL_NO_VSCODE: "1"
+        run: |
+          npm ci
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/crates/doll-syntax/src/token.rs" -o "$RUNNER_TEMP/token.rs"
+          DOLL_TOKEN_RS="$RUNNER_TEMP/token.rs" npm run test:grammar
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh" | sh
+          DOLL_PATH="$HOME/.doll/bin/doll" xvfb-run -a npm run test:editor
+      - name: Package
+        run: |
+          npm run package
+          mkdir dist
+          mv doll.vsix dist/doll-vscode.vsix
+          cd dist
+          sha256sum doll-vscode.vsix > doll-vscode.vsix.sha256
+          cat doll-vscode.vsix.sha256
+      - name: Publish on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<NOTES
+          The Doll extension for VS Code, version ${VERSION}. What changed is in
+          [CHANGELOG.md](https://github.com/${GH_REPO}/blob/${GITHUB_REF_NAME}/CHANGELOG.md).
+
+          The Doll installers add it automatically when VS Code is installed. To add it by
+          hand: \`code --install-extension doll-vscode.vsix\`.
+          NOTES
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "Doll for VS Code ${VERSION}" --notes-file notes.md --latest=false
+          # The fixed place the installers download from.
+          latest_notes="The newest Doll extension for VS Code: version ${VERSION} (${GITHUB_REF_NAME}). The installers download it from here."
+          if gh release view vscode-latest >/dev/null 2>&1; then
+            gh release upload vscode-latest dist/* --clobber
+            gh release edit vscode-latest --notes "$latest_notes" --title "Doll for VS Code (latest: ${VERSION})"
+          else
+            gh release create vscode-latest dist/* --target "${GITHUB_SHA}" --prerelease --latest=false \
+              --title "Doll for VS Code (latest: ${VERSION})" --notes "$latest_notes"
+          fi
+      - name: Publish to the Marketplace and Open VSX
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "$VSCE_PAT" ]; then npx --yes @vscode/vsce publish --packagePath dist/doll-vscode.vsix; else echo "No VSCE_PAT secret: not published to the Marketplace."; fi
+          if [ -n "$OVSX_PAT" ]; then npx --yes ovsx publish dist/doll-vscode.vsix -p "$OVSX_PAT"; else echo "No OVSX_PAT secret: not published to Open VSX."; fi
