@@ -1,8 +1,8 @@
 name: Release
 
-# Pushing a tag such as vscode-v0.7.1 (made on the `vscode` branch) tests and packages
+# Pushing a tag such as vscode-v0.1.0 (made on the `vscode` branch) tests and packages
 # the extension, and publishes it:
-#   - as the GitHub release vscode-v0.7.1, never marked as the latest release, so the
+#   - as the GitHub release vscode-v0.1.0, never marked as the latest release, so the
 #     language's installers keep finding the language;
 #   - to the release `vscode-latest`, whose doll-vscode.vsix is always the newest
 #     extension. install.sh and install.ps1 add the extension from there;

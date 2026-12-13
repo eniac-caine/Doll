@@ -1,20 +1,20 @@
 # Changes
 
-The extension has its own versions, released from the `vscode` branch with tags such as
-`vscode-v0.7.1`. They don't follow the language's versions.
+The extension has its own version numbers, separate from the language's: the extension
+counts from 0.1.0 (tags `vscode-v0.1.0`, …), the language from its own (tags `v0.7.1`, …).
+The extension works with Doll (the language) 0.6.2 or newer.
 
-## 0.7.1
+## 0.1.0
 
-- Colours for module `text` (`thousands`, `pad_left`, `upper` and the others).
-- Released on its own: the installers add the newest extension, whatever the language's
-  version.
+The first release on its own, from the `vscode` branch.
 
-## 0.7.0
+- Colours for Doll code, money, percentages and dates, including the table phrases
+  (`where`, `sorted by`, `grouped by`, `each … in`, `first of`, `write … to`) and
+  module `text`.
+- Problems as you type, hover, go to definition, completion and formatting on save,
+  through `doll lsp`.
+- Run and test buttons, and snippets.
 
-Colours and completions for the table phrases of Doll 0.7: `where`, `sorted by`,
-`grouped by`, `each … in`, `first of`, `last of`, `it` and `write … to`.
-
-## 0.6.2
-
-The first version: colours, problems as you type, hover, go to definition, completion,
-formatting on save, run and test buttons, and snippets. Needs Doll 0.6.2 or newer.
+Before this, the same extension was packaged with the language's releases (Doll 0.6.2,
+0.7.0) under the language's numbers, and briefly released as `vscode-v0.7.1`. Those
+numbers are retired: 0.1.0 replaces them. The installers install it over any of them.

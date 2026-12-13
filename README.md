@@ -15,7 +15,7 @@ decimals, real currencies and plain English. This extension makes writing it nic
 
 ## You need Doll
 
-The editor features come from the `doll` command (0.6.2 or newer). If it isn't installed,
+The editor features come from the `doll` command (Doll 0.6.2 or newer). If it isn't installed,
 the extension offers to install it. Or install it yourself:
 
 macOS and Linux:
