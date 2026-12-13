@@ -86,6 +86,10 @@
           "match": "\\b\\d{4}-\\d{2}-\\d{2}\\b"
         },
         {
+          "name": "constant.numeric.time.doll",
+          "match": "\\b\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?\\b"
+        },
+        {
           "name": "constant.numeric.percent.doll",
           "match": "\\b\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*)?%"
         },
@@ -121,7 +125,7 @@
       "patterns": [
         {
           "name": "constant.language.doll",
-          "match": "\\b(yes|no|missing|pi|today|it)\\b"
+          "match": "\\b(yes|no|missing|pi|today|now|it)\\b"
         },
         {
           "name": "keyword.control.doll",
@@ -144,7 +148,7 @@
     "call": {
       "patterns": [
         {
-          "match": "\\b(implied_volatility|starts_with|ends_with|pad_right|thousands|pad_left|contains|replace|length|upper|lower|parts|right|trim|join|left|inverse_normal_cdf|accrued_interest|chi_square_cdf|black_scholes|finance_gamma|value_at_risk|amortisation|eigenvectors|correlation|eigenvalues|bond_price|bond_yield|covariance|math_gamma|normal_cdf|normal_pdf|percentile|regression|volatility|remainder|convexity|factorial|quotient|cholesky|compound|drawdown|duration|truncate|ceiling|degrees|radians|returns|choose|sharpe|zscore|power|acosh|asinh|atanh|delta|floor|t_cdf|theta|sqrt|acos|asin|atan|beta|cbrt|cosh|erfc|root|sign|sinh|tanh|vega|xirr|xnpv|abs|exp|log|min|max|cos|erf|gcd|irr|lcm|npv|pmt|rho|sin|svd|tan|fv|ln|lu|pv|qr)\\s*(?=\\()",
+          "match": "\\b(business_days_between|add_business_days|is_business_day|implied_volatility|start_of_month|year_fraction|end_of_month|is_holiday|minute_in|day_count|holidays|schedule|text_in|date_in|hour_in|weekday|easter|adjust|at|starts_with|ends_with|pad_right|thousands|pad_left|contains|replace|length|upper|lower|parts|right|trim|join|left|inverse_normal_cdf|accrued_interest|chi_square_cdf|black_scholes|finance_gamma|value_at_risk|amortisation|eigenvectors|correlation|eigenvalues|bond_price|bond_yield|covariance|math_gamma|normal_cdf|normal_pdf|percentile|regression|volatility|remainder|convexity|factorial|quotient|cholesky|compound|drawdown|duration|truncate|ceiling|degrees|radians|returns|choose|sharpe|zscore|power|acosh|asinh|atanh|delta|floor|t_cdf|theta|sqrt|acos|asin|atan|beta|cbrt|cosh|erfc|root|sign|sinh|tanh|vega|xirr|xnpv|abs|exp|log|min|max|cos|erf|gcd|irr|lcm|npv|pmt|rho|sin|svd|tan|fv|ln|lu|pv|qr)\\s*(?=\\()",
           "captures": {
             "1": {
               "name": "support.function.doll"

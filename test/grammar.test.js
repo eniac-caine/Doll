@@ -94,6 +94,16 @@ registry.loadGrammar("source.doll").then((g) => {
     grouped: "keyword.other.doll",
   });
 
+  // Times and module `dates` (Doll 0.8).
+  expect(g, 'open is 2026-12-14 09:30:05.25 in "America/New_York"; t is now;', {
+    "2026-12-14": "constant.numeric.date.doll",
+    "09:30:05.25": "constant.numeric.time.doll",
+    now: "constant.language.doll",
+  });
+  expect(g, "d is adjust(day, euro_target, modified_following);", {
+    adjust: "support.function.doll",
+  });
+
   // Every Doll keyword is coloured: the list comes from the compiler's source, which is
   // on the `main` branch. CI downloads it and names it in DOLL_TOKEN_RS.
   const tokenPath = process.env.DOLL_TOKEN_RS;
