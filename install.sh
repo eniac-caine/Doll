@@ -13,6 +13,7 @@
 #   DOLL_NO_MODIFY_PATH=1     don't touch shell start-up files
 #   DOLL_NO_VSCODE=1          don't add the Doll extension to VS Code
 #   DOLL_TARGET, DOLL_DOWNLOAD_BASE   pick the build and where it comes from (for testing)
+#   DOLL_VSCODE_BASE          where the VS Code extension comes from (for testing)
 
 set -eu
 
@@ -119,7 +120,8 @@ setup_path() {
 # ----- VS Code -----
 
 add_vscode() {
-    # add_vscode BASE: adds the Doll extension to VS Code, if VS Code is here.
+    # add_vscode BASE: adds the Doll extension to VS Code, if VS Code is here. The
+    # extension has its own releases; BASE is where the newest one is.
     [ "${DOLL_NO_VSCODE:-0}" = 1 ] && return 0
     command -v code >/dev/null 2>&1 || return 0
     vsix="$tmp/doll-vscode.vsix"
@@ -176,7 +178,7 @@ main() {
     say "  installed $bin/doll"
 
     setup_path "$bin"
-    add_vscode "$base"
+    add_vscode "${DOLL_VSCODE_BASE:-https://github.com/$REPO/releases/download/vscode-latest}"
 
     "$bin/doll" welcome
 

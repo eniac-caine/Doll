@@ -12,6 +12,7 @@
 #   DOLL_NO_MODIFY_PATH   set to 1 to leave PATH alone
 #   DOLL_NO_VSCODE        set to 1 not to add the Doll extension to VS Code
 #   DOLL_TARGET, DOLL_DOWNLOAD_BASE   pick the build and where it comes from (for testing)
+#   DOLL_VSCODE_BASE      where the VS Code extension comes from (for testing)
 
 function Install-Doll {
     $ErrorActionPreference = 'Stop'
@@ -85,12 +86,14 @@ function Install-Doll {
         Write-Host "  installed $installed"
 
         # ----- VS Code: add the Doll extension if VS Code is here -----
+        # The extension has its own releases; `vscode-latest` always holds the newest.
         if ($env:DOLL_NO_VSCODE -ne '1' -and (Get-Command code -ErrorAction SilentlyContinue)) {
+            $vbase = if ($env:DOLL_VSCODE_BASE) { $env:DOLL_VSCODE_BASE } else { "https://github.com/$repo/releases/download/vscode-latest" }
             $added = $false
             try {
                 $vsix = Join-Path $tmp 'doll-vscode.vsix'
-                Invoke-WebRequest -UseBasicParsing -Uri "$base/doll-vscode.vsix" -OutFile $vsix
-                Invoke-WebRequest -UseBasicParsing -Uri "$base/doll-vscode.vsix.sha256" -OutFile "$vsix.sha256"
+                Invoke-WebRequest -UseBasicParsing -Uri "$vbase/doll-vscode.vsix" -OutFile $vsix
+                Invoke-WebRequest -UseBasicParsing -Uri "$vbase/doll-vscode.vsix.sha256" -OutFile "$vsix.sha256"
                 $want = ((Get-Content "$vsix.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
                 $got = (Get-FileHash -Algorithm SHA256 -Path $vsix).Hash.ToLowerInvariant()
                 if ($want -eq $got) {

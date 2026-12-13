@@ -41,8 +41,10 @@ If VS Code is installed, the installer adds the **Doll extension** too. It gives
 - completion of your names, keywords and every library formula;
 - `doll fmt` on save, and a run button at the top right of any `.doll` file.
 
-If VS Code came later, run the install command again. Other editors can use the same
-features through `doll lsp`, a standard language server.
+If VS Code came later, run the install command again: it always adds the newest
+extension, which has its own versions and releases (`vscode-v…`), separate from the
+language's (`v…`). Other editors can use the same features through `doll lsp`, a
+standard language server.
 
 ## 2. Your first program
 

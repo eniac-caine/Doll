@@ -195,4 +195,17 @@ Expected figures should be checked independently, for example with an exact-deci
 
 Every contributor is credited in the release notes of the version their work ships in.
 
+## Two branches, two release lines
+
+| | Language | VS Code extension |
+|---|---|---|
+| Branch | `main` | `vscode` |
+| Version | `Cargo.toml` | `package.json` |
+| Tag | `v0.7.1` | `vscode-v0.7.1` |
+
+Each has its own CI and release workflow, and neither waits for the other. Language
+work, including `doll lsp`, goes to `main`; colours, snippets and the extension's code go
+to `vscode` (see `DEVELOPING.md` there). When the language adds words, add their colours
+on `vscode` too.
+
 Questions? Ask in [Discussions](https://github.com/eniac-caine/Doll/discussions). Thank you for making finance software safer.

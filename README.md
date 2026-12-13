@@ -59,7 +59,9 @@ doll run hello.doll
 
 If VS Code is installed, the installer adds the Doll extension: colours, problems as you
 type, hover, go to definition, completion, formatting on save and a run button. Other
-editors can use `doll lsp`.
+editors can use `doll lsp`. The extension is developed on the
+[`vscode` branch](https://github.com/eniac-caine/Doll/tree/vscode) and released on its
+own, with tags such as `vscode-v0.7.1`.
 
 Nothing else is needed: no Rust and no C compiler. The
 [Getting started guide](docs/getting-started.md) goes on from there.
