@@ -688,7 +688,7 @@ impl Ctx<'_, '_> {
                 self.expr(amount);
                 self.expr(date);
             }
-            ExprKind::DaysBetween { from, to } => {
+            ExprKind::DaysBetween { from, to } | ExprKind::SecondsBetween { from, to } => {
                 self.expr(from);
                 self.expr(to);
             }
@@ -824,7 +824,8 @@ impl Ctx<'_, '_> {
             | ExprKind::Text(_)
             | ExprKind::YesNo(_)
             | ExprKind::Missing
-            | ExprKind::Date { .. } => {}
+            | ExprKind::Date { .. }
+            | ExprKind::Time { .. } => {}
         }
     }
 }

@@ -42,6 +42,11 @@ enum Arg {
     DatesChoice(&'static str),
     /// A `Calendar` of module `dates`, or a list of holiday dates.
     Calendar,
+    Time,
+    /// The name of a time zone, as text.
+    Zone,
+    /// A time of day written as text: `"09:30"`.
+    Clock,
 }
 
 /// What a function gives.
@@ -74,6 +79,7 @@ enum Res {
     Date,
     Dates,
     Weekday,
+    Time,
 }
 
 struct Sig {
@@ -204,6 +210,10 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
         ("dates", "end_of_month" | "start_of_month") => sig(&[A::Date], Res::Date),
         ("dates", "weekday") => sig(&[A::Date], Res::Weekday),
         ("dates", "easter") => sig(&[A::Whole], Res::Date),
+        ("dates", "date_in") => sig(&[A::Time, A::Zone], Res::Date),
+        ("dates", "hour_in" | "minute_in") => sig(&[A::Time, A::Zone], Res::Whole),
+        ("dates", "text_in") => sig(&[A::Time, A::Zone], Res::Text),
+        ("dates", "at") => sig(&[A::Date, A::Clock, A::Zone], Res::Time),
         _ => return None,
     })
 }
@@ -241,6 +251,9 @@ fn describe_arg(arg: Arg) -> &'static str {
         Arg::Calendar => {
             "a calendar (`weekends_only`, `euro_target`, `us_federal`, `us_markets`, `uk_bank`) or a list of holiday dates"
         }
+        Arg::Time => "a time",
+        Arg::Zone => "a time zone written as text, such as `\"Europe/London\"`",
+        Arg::Clock => "a time of day written as text, such as `\"09:30\"`",
     }
 }
 
@@ -288,6 +301,8 @@ fn fits(arg: Arg, v: &Val) -> bool {
             Ty::Unknown => true,
             _ => false,
         },
+        Arg::Time => matches!(t, Ty::Time | Ty::Unknown),
+        Arg::Zone | Arg::Clock => matches!(t, Ty::Text | Ty::Unknown),
         Arg::Calendar => match t {
             Ty::Choice(name) => *name == tagged("Calendar", "dates"),
             Ty::List(inner) => matches!(**inner, Ty::Date | Ty::Unknown),
@@ -373,6 +388,25 @@ impl<'p> Checker<'p> {
                 ok = false;
                 continue;
             }
+            // Zones and clock times written out are checked before the program runs.
+            if let doll_syntax::ast::ExprKind::Text(written) = &expr.kind {
+                if *arg == Arg::Zone && doll_syntax::time::zone(written).is_none() {
+                    self.problem_help(
+                        format!("There's no time zone called \"{written}\"."),
+                        expr.span,
+                        "zones are named like \"Europe/London\", \"America/New_York\" or \"Asia/Kolkata\"",
+                    );
+                    ok = false;
+                }
+                if *arg == Arg::Clock && doll_syntax::time::clock(written).is_none() {
+                    self.problem_help(
+                        format!("\"{written}\" isn't a time of day."),
+                        expr.span,
+                        "write hours and minutes with two digits each, such as \"09:30\" or \"16:00:00\"",
+                    );
+                    ok = false;
+                }
+            }
             if let Some(c) = v.ty.currency() {
                 match &currency {
                     None => currency = Some(c.clone()),
@@ -435,6 +469,7 @@ impl<'p> Checker<'p> {
             Res::Date => Ty::Date,
             Res::Dates => Ty::List(Box::new(Ty::Date)),
             Res::Weekday => Ty::Choice(tagged("Weekday", "dates")),
+            Res::Time => Ty::Time,
             Res::YesNo => Ty::YesNo,
             Res::Texts => Ty::List(Box::new(Ty::Text)),
             Res::Installments => Ty::List(Box::new(Ty::Record {

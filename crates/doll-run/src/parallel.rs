@@ -57,6 +57,7 @@ impl<'p> Interp<'p, '_> {
             choices: self.choices.clone(),
             data_dir: self.data_dir.clone(),
             today: self.today,
+            now: self.now,
             native: self.native.clone(),
         };
         let parts = &parts;
@@ -118,6 +119,7 @@ fn work<'p>(
             scopes: std::mem::take(&mut scopes),
             out: &mut output,
             today: parts.today,
+            now: parts.now,
             formula_depth: 0,
             capture: Some(1),
             effects: Vec::new(),
@@ -156,5 +158,6 @@ struct Parts<'p> {
     choices: HashMap<&'p str, &'p [Name]>,
     data_dir: PathBuf,
     today: i64,
+    now: i64,
     native: Option<std::sync::Arc<doll_native::Native>>,
 }

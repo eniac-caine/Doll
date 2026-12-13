@@ -44,6 +44,22 @@ fn option(v: &Value) -> L<String> {
     }
 }
 
+fn time(v: &Value) -> L<i64> {
+    match v {
+        Value::Time(t) => Ok(*t),
+        _ => Err(internal()),
+    }
+}
+
+fn zone(v: &Value) -> L<doll_syntax::time::Zone> {
+    match v {
+        Value::Text(z) => doll_syntax::time::zone(z).ok_or_else(|| {
+            format!("There's no time zone called \"{z}\"; zones are named like \"Europe/London\".")
+        }),
+        _ => Err(internal()),
+    }
+}
+
 fn checked(d: i64) -> L<i64> {
     if (FIRST..=LAST).contains(&d) {
         Ok(d)
@@ -501,6 +517,33 @@ pub fn call(name: &str, a: &[Value]) -> L<Value> {
                     format!("`easter` needs a year from 1583 to 9999, but this is {year}.")
                 })?;
             Value::Date(easter(year))
+        }
+        "date_in" => {
+            let (y, m, d, _) = doll_syntax::time::local(&zone(arg(1)?)?, time(arg(0)?)?);
+            Value::Date(from_civil(y, m, d))
+        }
+        "hour_in" | "minute_in" => {
+            let (.., of_day) = doll_syntax::time::local(&zone(arg(1)?)?, time(arg(0)?)?);
+            let minutes = (of_day / 60_000_000_000) as i64;
+            Value::Whole(if name == "hour_in" {
+                minutes / 60
+            } else {
+                minutes % 60
+            })
+        }
+        "text_in" => Value::Text(Arc::from(doll_syntax::time::format_in(
+            &zone(arg(1)?)?,
+            time(arg(0)?)?,
+        ))),
+        "at" => {
+            let (y, m, d) = to_civil(date(arg(0)?)?);
+            let Value::Text(clock) = arg(1)? else {
+                return Err(internal());
+            };
+            let nanos = doll_syntax::time::clock(clock).ok_or_else(|| {
+                format!("\"{clock}\" isn't a time of day; write it like \"09:30\".")
+            })?;
+            Value::Time(doll_syntax::time::moment(&zone(arg(2)?)?, y, m, d, nanos)?)
         }
         _ => return Err(internal()),
     })

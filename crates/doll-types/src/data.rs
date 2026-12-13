@@ -29,6 +29,7 @@ pub(crate) fn readable(t: &Ty) -> bool {
         | Ty::Text
         | Ty::YesNo
         | Ty::Date
+        | Ty::Time
         | Ty::Choice(_)
         | Ty::Unknown => true,
         _ => false,

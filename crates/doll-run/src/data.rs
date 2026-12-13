@@ -383,6 +383,20 @@ impl<'p> Interp<'p, '_> {
                 })?),
                 _ => return Err(not_a("a date")),
             },
+            TypeKind::Time => match cell {
+                Cell::Text(t) => Value::Time(doll_syntax::time::parse_iso(t).ok_or_else(|| {
+                    format!(
+                        "{} isn't a time written with its zone offset, such as 2026-12-13T14:30:00Z",
+                        shown(cell)
+                    )
+                })?),
+                _ => {
+                    return Err(format!(
+                        "{} isn't a time; times are read from text such as 2026-12-13T14:30:00Z",
+                        shown(cell)
+                    ));
+                }
+            },
             TypeKind::Named(choice) => {
                 let options = self.choices.get(choice.as_str()).copied().unwrap_or(&[]);
                 let want = key(text);

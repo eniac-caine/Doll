@@ -26,6 +26,7 @@ enum GroupKey {
     Text(Arc<str>),
     YesNo(bool),
     Date(i64),
+    Time(i64),
     Choice(Arc<str>),
 }
 
@@ -49,6 +50,7 @@ fn group_key(v: &Value) -> Option<GroupKey> {
         Value::Text(t) => GroupKey::Text(t.clone()),
         Value::YesNo(b) => GroupKey::YesNo(*b),
         Value::Date(d) => GroupKey::Date(*d),
+        Value::Time(t) => GroupKey::Time(*t),
         Value::Choice(c) => GroupKey::Choice(c.clone()),
         Value::Jet(j) => return group_key(&j.value),
         _ => return None,
@@ -304,6 +306,7 @@ fn single_kind(v: &Value) -> Option<TypeKind> {
         Value::Text(_) | Value::Choice(_) => TypeKind::Text,
         Value::YesNo(_) => TypeKind::YesNo,
         Value::Date(_) => TypeKind::Date,
+        Value::Time(_) => TypeKind::Time,
         _ => return None,
     })
 }
@@ -336,6 +339,8 @@ fn out(v: &Value) -> Option<Out> {
         Value::Text(t) => Out::Text(t.to_string()),
         Value::Choice(c) => Out::Text(doll_syntax::display_name(c)),
         Value::YesNo(b) => Out::YesNo(*b),
+        // Exact to the nanosecond, as ISO 8601 text in UTC.
+        Value::Time(t) => Out::Text(doll_syntax::time::format_utc(*t)),
         Value::Date(days) => {
             let (y, m, d) = dates::to_civil(*days);
             Out::Date(y, m, d)

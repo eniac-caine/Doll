@@ -9,6 +9,7 @@ pub mod lexer;
 pub mod library;
 pub mod parser;
 pub mod span;
+pub mod time;
 pub mod token;
 
 pub use diagnostic::Diagnostic;

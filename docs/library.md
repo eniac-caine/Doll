@@ -239,6 +239,15 @@ the inputs, so it is the same on every machine and every day.
 | `end_of_month(d)`, `start_of_month(d)` | the last or first day of `d`'s month |
 | `weekday(d)` | `monday` … `sunday`, options of the choice `Weekday` |
 | `easter(year)` | Easter Sunday (years 1583 to 9999) |
+| `date_in(t, zone)` | the date a clock in `zone` shows at time `t` |
+| `hour_in(t, zone)`, `minute_in(t, zone)` | the hour (0 to 23) or minute it shows |
+| `text_in(t, zone)` | the time as that clock shows it, with the offset: `2026-12-13 09:30:00 -05:00` |
+| `at(d, clock, zone)` | the time when a clock in `zone` shows `clock` (text such as `"09:30"` or `"16:00:00.5"`) on date `d` |
+
+Zones are named as in the IANA database, such as `"Europe/London"`, `"America/New_York"`
+and `"Asia/Kolkata"`, or `"UTC"`. A zone or clock time written in the program is checked
+before it runs. Doll carries its own copy of the zone database, so a program gives the
+same answer on every machine; a new Doll version brings newer zone rules.
 
 **Day counts** (`DayCount`):
 

@@ -21,6 +21,8 @@ pub enum Value {
     Choice(Arc<str>),
     /// Days since 1970-01-01.
     Date(i64),
+    /// Nanoseconds since 1970-01-01 00:00 UTC.
+    Time(i64),
     Random(crate::rng::Rng),
     Matrix(Arc<Matrix>),
     /// A number with its first derivative and half its second derivative, while
@@ -120,6 +122,7 @@ impl fmt::Display for Value {
             }
             Value::Choice(option) => write!(f, "{}", doll_syntax::display_name(option)),
             Value::Date(d) => write!(f, "{}", crate::dates::format(*d)),
+            Value::Time(t) => write!(f, "{}", doll_syntax::time::format_utc(*t)),
             Value::Random(_) => write!(f, "a random generator"),
             Value::Matrix(m) => {
                 write!(f, "matrix {{ ")?;

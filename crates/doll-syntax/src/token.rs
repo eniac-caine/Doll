@@ -22,6 +22,8 @@ pub enum TokenKind {
     Currency,
     /// A date such as `2026-12-03`.
     Date,
+    /// A time of day such as `14:30` or `14:30:05.25`.
+    Time,
     /// A text literal. The text after escapes are processed is stored.
     Text(String),
 
@@ -58,6 +60,7 @@ impl TokenKind {
             TokenKind::Percent(_) => "percent",
             TokenKind::Currency => "currency",
             TokenKind::Date => "date",
+            TokenKind::Time => "time of day",
             TokenKind::Text(_) => "text",
             TokenKind::Eof => "end of file",
             _ => "symbol",

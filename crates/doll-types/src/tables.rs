@@ -192,6 +192,7 @@ impl<'p> Checker<'p> {
             | Ty::Percent
             | Ty::Text
             | Ty::Date
+            | Ty::Time
             | Ty::Choice(_)
             | Ty::YesNo
             | Ty::Unknown => {}
@@ -361,6 +362,7 @@ fn type_kind(t: &Ty) -> Option<TypeKind> {
         Ty::Text => TypeKind::Text,
         Ty::YesNo => TypeKind::YesNo,
         Ty::Date => TypeKind::Date,
+        Ty::Time => TypeKind::Time,
         Ty::Record { name, .. } | Ty::Choice(name) => TypeKind::Named(name.clone()),
         Ty::Maybe(inner) => TypeKind::Maybe(Box::new(Type {
             kind: type_kind(inner)?,

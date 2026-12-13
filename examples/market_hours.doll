@@ -1,0 +1,37 @@
+// market_hours.doll: one trading day in three markets, with times kept exactly.
+//
+// A time is a moment, written with its zone. Doll keeps it to the nanosecond and
+// shows it in UTC; `text_in` shows it on any zone's clock.
+
+use dates;
+
+record Market {
+    name as text;
+    zone as text;
+    calendar as Calendar;
+    opens as text;
+    closes as text;
+}
+
+markets are (Market with name "London", zone "Europe/London", calendar uk_bank, opens "08:00", closes "16:30"), (Market with name "New York", zone "America/New_York", calendar us_markets, opens "09:30", closes "16:00"), (Market with name "Mumbai", zone "Asia/Kolkata", calendar weekends_only, opens "09:15", closes "15:30");
+
+day is 2026-12-14;
+show "Trading on", day, "(a", text of weekday(day) + ")";
+
+for each m in markets where is_business_day(day, it.calendar) {
+    open is at(day, m.opens, m.zone);
+    close is at(day, m.closes, m.zone);
+    hours is round (seconds between open and close) / 3600 to 2 decimals;
+    show " ", m.name, "opens", open, "closes", close, "(", hours, "hours )";
+}
+
+// The moment New York opens, on each market's own clock.
+ny_open is 2026-12-14 09:30 in "America/New_York";
+for each m in markets {
+    show " ", m.name, "clock:", text_in(ny_open, m.zone);
+}
+
+// Times move by fixed lengths: seconds, minutes, hours and days.
+order is 2026-12-14 14:30:00.000125 UTC;
+filled is 750 milliseconds after order;
+show "Filled", seconds between order and filled, "seconds after the order, at", filled;

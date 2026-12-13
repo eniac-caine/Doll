@@ -194,6 +194,8 @@ pub enum TypeKind {
     YesNo,
     List(Box<Type>),
     Date,
+    /// A moment in time, to the nanosecond.
+    Time,
     /// A random number generator, from module `random`.
     Random,
     /// `matrix` (of decimals) or `matrix of approximate`.
@@ -313,6 +315,21 @@ pub enum ExprKind {
     },
     /// `days between a and b`
     DaysBetween {
+        from: Box<Expr>,
+        to: Box<Expr>,
+    },
+    /// `2026-12-13 14:30 UTC` or `2026-12-13 09:30 in "America/New_York"`: a moment.
+    Time {
+        year: i32,
+        month: u32,
+        day: u32,
+        /// Nanoseconds after midnight, on the clock of the zone.
+        nanos: u64,
+        /// The time zone; `None` is UTC.
+        zone: Option<String>,
+    },
+    /// `seconds between a and b`, for two times.
+    SecondsBetween {
         from: Box<Expr>,
         to: Box<Expr>,
     },
@@ -579,6 +596,11 @@ pub enum DateUnit {
     Weeks,
     Months,
     Years,
+    /// The units below are for times only.
+    Hours,
+    Minutes,
+    Seconds,
+    Milliseconds,
 }
 
 impl DateUnit {
@@ -588,6 +610,10 @@ impl DateUnit {
             "week" | "weeks" => DateUnit::Weeks,
             "month" | "months" => DateUnit::Months,
             "year" | "years" => DateUnit::Years,
+            "hour" | "hours" => DateUnit::Hours,
+            "minute" | "minutes" => DateUnit::Minutes,
+            "second" | "seconds" => DateUnit::Seconds,
+            "millisecond" | "milliseconds" => DateUnit::Milliseconds,
             _ => return None,
         })
     }
@@ -598,7 +624,24 @@ impl DateUnit {
             DateUnit::Weeks => "weeks",
             DateUnit::Months => "months",
             DateUnit::Years => "years",
+            DateUnit::Hours => "hours",
+            DateUnit::Minutes => "minutes",
+            DateUnit::Seconds => "seconds",
+            DateUnit::Milliseconds => "milliseconds",
         }
+    }
+
+    /// Nanoseconds in one unit, for units of fixed length (not months or years).
+    pub fn nanos(self) -> Option<i64> {
+        Some(match self {
+            DateUnit::Milliseconds => 1_000_000,
+            DateUnit::Seconds => 1_000_000_000,
+            DateUnit::Minutes => 60_000_000_000,
+            DateUnit::Hours => 3_600_000_000_000,
+            DateUnit::Days => 86_400_000_000_000,
+            DateUnit::Weeks => 604_800_000_000_000,
+            DateUnit::Months | DateUnit::Years => return None,
+        })
     }
 }
 
@@ -763,6 +806,7 @@ impl Type {
             TypeKind::YesNo => "yes_no".into(),
             TypeKind::List(inner) => format!("list of {}", inner.to_text()),
             TypeKind::Date => "date".into(),
+            TypeKind::Time => "time".into(),
             TypeKind::Matrix(inner) => format!("matrix of {}", inner.to_text()),
             TypeKind::Random => "random".into(),
             TypeKind::Named(n) => crate::display_name(n),
@@ -868,6 +912,35 @@ impl Expr {
             ),
             ExprKind::DaysBetween { from, to } => {
                 format!("(days-between {} {})", from.to_sexpr(), to.to_sexpr())
+            }
+            ExprKind::SecondsBetween { from, to } => {
+                format!("(seconds-between {} {})", from.to_sexpr(), to.to_sexpr())
+            }
+            ExprKind::Time {
+                year,
+                month,
+                day,
+                nanos,
+                zone,
+            } => {
+                let secs = nanos / 1_000_000_000;
+                let frac = nanos % 1_000_000_000;
+                let mut s = format!(
+                    "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+                    secs / 3600,
+                    secs / 60 % 60,
+                    secs % 60
+                );
+                if frac > 0 {
+                    let _ = write!(s, ".{frac:09}");
+                }
+                match zone {
+                    Some(z) => {
+                        let _ = write!(s, "[{z}]");
+                    }
+                    None => s.push('Z'),
+                }
+                s
             }
             ExprKind::BusinessDay(d) => format!("(business-day {})", d.to_sexpr()),
             ExprKind::DatePart { part, date } => format!("({} {})", part.word(), date.to_sexpr()),

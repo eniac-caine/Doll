@@ -1140,6 +1140,7 @@ impl<'a> Parser<'a> {
             (T::Name, "text") => TypeKind::Text,
             (T::Name, "yes_no") => TypeKind::YesNo,
             (T::Name, "date") => TypeKind::Date,
+            (T::Name, "time") => TypeKind::Time,
             (T::Name, "random") => TypeKind::Random,
             (T::Name, "matrix") => {
                 self.advance();
@@ -1685,7 +1686,12 @@ impl<'a> Parser<'a> {
             }
             T::Date => {
                 self.advance();
-                self.date_literal(&t)?
+                let date = self.date_literal(&t)?;
+                if *self.kind() == T::Time {
+                    self.time_literal(date)?
+                } else {
+                    date
+                }
             }
             T::Keyword(K::Is) if self.nth_is_word(1, "business") && self.nth_is_word(2, "day") => {
                 self.advance();
@@ -1721,6 +1727,60 @@ impl<'a> Parser<'a> {
         Ok(Expr {
             kind,
             span: self.span_from(start),
+        })
+    }
+
+    /// The time of day and zone after a date: `14:30:05 UTC`, `09:30 in "Europe/London"`.
+    fn time_literal(&mut self, date: ExprKind) -> PResult<ExprKind> {
+        let ExprKind::Date { year, month, day } = date else {
+            unreachable!("called after a date")
+        };
+        let t = self.advance();
+        let text = self.text(&t);
+        let part = |r: std::ops::Range<usize>| text.get(r).and_then(|s| s.parse::<u64>().ok());
+        let (hour, minute) = (part(0..2).unwrap_or(99), part(3..5).unwrap_or(99));
+        let second = if text.len() >= 8 {
+            part(6..8).unwrap_or(99)
+        } else {
+            0
+        };
+        let fraction = text.get(9..).unwrap_or("");
+        if hour > 23 || minute > 59 || second > 59 {
+            return Err(self.error(
+                t.span,
+                format!("{text} isn't a time of day."),
+                Some("times run from 00:00 to 23:59:59.999999999."),
+            ));
+        }
+        let frac_nanos = if fraction.is_empty() {
+            0
+        } else {
+            format!("{fraction:0<9}").parse::<u64>().unwrap_or(0)
+        };
+        let nanos = ((hour * 60 + minute) * 60 + second) * 1_000_000_000 + frac_nanos;
+        let zone = if *self.kind() == T::Currency && self.text(&self.peek().clone()) == "UTC" {
+            self.advance();
+            None
+        } else if self.at_word("in") && matches!(self.nth_kind(1), T::Text(_)) {
+            self.advance();
+            let T::Text(z) = self.advance().kind else {
+                unreachable!("checked above")
+            };
+            Some(z)
+        } else {
+            return Err(self.error_here(
+                "Say which time zone this time is in.",
+                Some(
+                    "write `UTC` or the zone, such as `2026-12-13 09:30 in \"America/New_York\"`.",
+                ),
+            ));
+        };
+        Ok(ExprKind::Time {
+            year,
+            month,
+            day,
+            nanos,
+            zone,
         })
     }
 
@@ -1793,6 +1853,18 @@ impl<'a> Parser<'a> {
             return Ok(ExprKind::Aggregate {
                 kind: Aggregate::StandardDeviation,
                 list: Box::new(list),
+            });
+        }
+        // `seconds between a and b`
+        if word == "seconds" && self.nth_is_word(1, "between") {
+            self.advance();
+            self.advance();
+            let from = self.sum()?;
+            self.expect_kw(K::And, Some("write `seconds between start and end`."))?;
+            let to = self.sum()?;
+            return Ok(ExprKind::SecondsBetween {
+                from: Box::new(from),
+                to: Box::new(to),
             });
         }
         // `days between a and b`
@@ -2563,6 +2635,7 @@ fn starts_value(kind: &T) -> bool {
             | T::LParen
             | T::Minus
             | T::Date
+            | T::Time
             | T::Keyword(
                 K::Yes | K::No | K::Missing | K::Not | K::Round | K::Convert | K::Split | K::Each
             )

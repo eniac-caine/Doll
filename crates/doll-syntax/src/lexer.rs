@@ -175,6 +175,11 @@ impl<'a> Lexer<'a> {
             self.push(TokenKind::Date, start);
             return;
         }
+        if let Some(end) = self.time_end(start) {
+            self.pos = end;
+            self.push(TokenKind::Time, start);
+            return;
+        }
 
         let mut digits = String::new();
         let mut ok = self.digits(&mut digits);
@@ -271,6 +276,36 @@ impl<'a> Lexer<'a> {
             }
         }
         ok
+    }
+
+    /// If the text at `start` is a time of day `dd:dd`, `dd:dd:dd` or `dd:dd:dd.d…` (up to
+    /// nine digits after the point), not followed by a letter or digit, returns where it
+    /// ends.
+    fn time_end(&self, start: usize) -> Option<usize> {
+        let b = self.src.as_bytes();
+        let two = |at: usize| {
+            b.get(at..at + 2)
+                .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+        };
+        if !(two(start) && b.get(start + 2) == Some(&b':') && two(start + 3)) {
+            return None;
+        }
+        let mut end = start + 5;
+        if b.get(end) == Some(&b':') && two(end + 1) {
+            end += 3;
+            if b.get(end) == Some(&b'.') && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+                let digits = b[end..].iter().take_while(|c| c.is_ascii_digit()).count();
+                if digits > 9 {
+                    return None;
+                }
+                end += digits;
+            }
+        }
+        let next_ok = !b
+            .get(end)
+            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b':');
+        next_ok.then_some(end)
     }
 
     /// If the text at `start` is a date `dddd-dd-dd` not followed by a letter or digit,
@@ -513,6 +548,8 @@ mod tests {
     #[test]
     fn dates() {
         assert_eq!(kinds("2026-12-03"), vec![T::Date]);
+        assert_eq!(kinds("2026-12-03 14:30"), vec![T::Date, T::Time]);
+        assert_eq!(kinds("14:30:05.123456789"), vec![T::Time]);
         // With spaces it is subtraction.
         assert_eq!(
             kinds("2026 - 12 - 03"),

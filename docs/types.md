@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.7)
+# Doll type and run-time rules (version 0.8)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -207,6 +207,28 @@ problem too.
   what is meant.
 - A date outside 0001-01-01 to 9999-12-31 stops the program.
 - `show` writes dates as `2027-01-02`.
+
+**Times** (Doll 0.8). A `time` is a moment, held to the nanosecond in UTC, from
+1677-09-21 to 2262-04-11.
+
+| Write | Needs | Gives |
+|---|---|---|
+| `2026-12-13 14:30 UTC`, `2026-12-13 09:30:05.25 in "America/New_York"` | a zone: `UTC` or a zone name | a time; the zone must exist, and the clock time is read in it |
+| `90 seconds after t`, `2 hours before t` | a whole number; a time | a time. Units: `milliseconds`, `seconds`, `minutes`, `hours`, `days`, `weeks`, each a fixed length; `months` and `years` are a problem |
+| `seconds between a and b` | two times | an exact decimal: `b` minus `a` |
+| `now` | | the moment the program started; a formula can't use it |
+
+- Times can be compared, sorted, grouped, read from and written to data (as ISO 8601
+  text such as `2026-12-13T14:30:00Z`, or with an offset when read), and found with
+  `first of` and the other list phrases.
+- A clock time that a zone skips (when clocks go forward) moves forward by the gap; one
+  that happens twice (when they go back) is the first. The zone database is built into
+  Doll, so every machine gives the same answer.
+- A date can't move by hours, minutes or seconds; a time can't move by months or years.
+- `show` writes times in UTC: `2026-12-13T14:30:00Z`, with as many fraction digits as
+  needed. Module `dates` shows a time on a zone's clock (`text_in`), takes its date or
+  hour there (`date_in`, `hour_in`, `minute_in`), and makes a time from a date, a clock
+  time and a zone (`at`).
 
 ## 16. Tests
 

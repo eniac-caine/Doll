@@ -98,3 +98,54 @@ fn wrong_inputs_are_reported() {
     );
     has("x is easter(2026);", "module `dates`");
 }
+
+#[test]
+fn times_and_zones() {
+    assert_eq!(
+        output(
+            "use dates;\nopen is 2026-12-14 09:30 in \"America/New_York\";\nclose is at(2026-12-14, \"16:00\", \"America/New_York\");\nshow open, close, seconds between open and close;"
+        ),
+        "2026-12-14T14:30:00Z 2026-12-14T21:00:00Z 23400\n"
+    );
+    assert_eq!(
+        output(
+            "use dates;\nt is 2026-12-14 14:30 UTC;\nshow text_in(t, \"Asia/Kolkata\"), date_in(10 hours after t, \"Asia/Tokyo\"), hour_in(t, \"Europe/London\");"
+        ),
+        "2026-12-14 20:00:00 +05:30 2026-12-15 14\n"
+    );
+    // A clock time skipped when the clocks go forward moves forward by the gap.
+    assert_eq!(
+        output(
+            "show 2026-03-08 02:30 in \"America/New_York\", 250 milliseconds after 2026-12-13 14:30:05.000000001 UTC;"
+        ),
+        "2026-03-08T07:30:00Z 2026-12-13T14:30:05.250000001Z\n"
+    );
+}
+
+#[test]
+fn times_are_checked() {
+    let has = |src: &str, needle: &str| {
+        let p = problems(src);
+        assert!(
+            p.iter().any(|m| m.contains(needle)),
+            "{needle:?} not in {p:#?}"
+        );
+    };
+    has(
+        "x is 2026-12-14 09:30 in \"America/NewYork\";",
+        "no time zone called",
+    );
+    has(
+        "x is 2 months after 2026-12-14 09:30 UTC;",
+        "no fixed length",
+    );
+    has("x is 3 hours after 2026-12-14;", "no time of day");
+    has(
+        "use dates;\nx is at(2026-12-14, \"9:30\", \"UTC\");",
+        "isn't a time of day",
+    );
+    has(
+        "formula f(x as whole) { answer seconds between now and now; }",
+        "can't use `now`",
+    );
+}

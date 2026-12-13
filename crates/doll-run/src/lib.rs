@@ -129,6 +129,7 @@ impl<'p, 'o> Interp<'p, 'o> {
             scopes: vec![HashMap::new()],
             out,
             today: dates::today(),
+            now: dates::now(),
             formula_depth: 0,
             capture: None,
             effects: Vec::new(),
@@ -192,6 +193,8 @@ struct Interp<'p, 'o> {
     out: &'o mut dyn Write,
     /// The date the program started, so `today` is the same throughout one run.
     today: i64,
+    /// The moment the program started, so `now` is the same throughout one run.
+    now: i64,
     /// How many formula calls are running, one inside another.
     formula_depth: usize,
     /// In an item of a parallel loop: `add` and `subtract` on names in scopes below
@@ -400,6 +403,7 @@ impl<'p> Interp<'p, '_> {
             "pi" => Ok(Value::Decimal(hp::pi_dec())),
             "e" => Ok(Value::Decimal(hp::e_dec())),
             "today" => Ok(Value::Date(self.today)),
+            "now" => Ok(Value::Time(self.now)),
             _ => Err(internal(span)),
         }
     }
@@ -915,15 +919,30 @@ impl<'p> Interp<'p, '_> {
                 date,
             } => {
                 let n = self.count(amount, unit.word())?;
-                let Value::Date(d) = self.expr(date)? else {
-                    return Err(internal(date.span));
-                };
                 let n = if *later { n } else { -n };
+                let d = match self.expr(date)? {
+                    Value::Date(d) => d,
+                    Value::Time(t) => {
+                        let step = unit.nanos().ok_or_else(|| internal(span))?;
+                        return n
+                            .checked_mul(step)
+                            .and_then(|by| t.checked_add(by))
+                            .map(Value::Time)
+                            .ok_or_else(|| {
+                                problem(
+                                    "This time would be outside what Doll can hold: 1677-09-21 to 2262-04-11.",
+                                    span,
+                                )
+                            });
+                    }
+                    _ => return Err(internal(date.span)),
+                };
                 let moved = match unit {
                     DateUnit::Days => d.checked_add(n),
                     DateUnit::Weeks => n.checked_mul(7).and_then(|w| d.checked_add(w)),
                     DateUnit::Months => dates::add_months(d, n),
                     DateUnit::Years => n.checked_mul(12).and_then(|m| dates::add_months(d, m)),
+                    _ => return Err(internal(span)),
                 };
                 match moved {
                     Some(m) if (dates::FIRST..=dates::LAST).contains(&m) => Value::Date(m),
@@ -934,6 +953,33 @@ impl<'p> Interp<'p, '_> {
                         ));
                     }
                 }
+            }
+            ExprKind::Time {
+                year,
+                month,
+                day,
+                nanos,
+                zone,
+            } => {
+                let tz = match zone {
+                    None => doll_syntax::time::utc(),
+                    Some(z) => doll_syntax::time::zone(z).ok_or_else(|| internal(span))?,
+                };
+                Value::Time(
+                    doll_syntax::time::moment(&tz, *year, *month, *day, *nanos)
+                        .map_err(|why| problem(why, span))?,
+                )
+            }
+            ExprKind::SecondsBetween { from, to } => {
+                let (Value::Time(a), Value::Time(b)) = (self.expr(from)?, self.expr(to)?) else {
+                    return Err(internal(span));
+                };
+                let diff = Dec::parse(&(i128::from(b) - i128::from(a)).to_string())
+                    .ok_or_else(|| internal(span))?;
+                Value::Decimal(
+                    diff.checked_div(Dec::from_i64(1_000_000_000))
+                        .map_err(|e| arith_error(e, span))?,
+                )
             }
             ExprKind::DaysBetween { from, to } => {
                 let (Value::Date(a), Value::Date(b)) = (self.expr(from)?, self.expr(to)?) else {
@@ -1560,7 +1606,7 @@ impl<'p> Interp<'p, '_> {
             (Approx(a), Approx(b)) => a.partial_cmp(b).ok_or_else(|| internal(span))?,
             (Text(a), Text(b)) | (Choice(a), Choice(b)) => a.cmp(b),
             (YesNo(a), YesNo(b)) => a.cmp(b),
-            (Date(a), Date(b)) => a.cmp(b),
+            (Date(a), Date(b)) | (Time(a), Time(b)) => a.cmp(b),
             _ => return Err(internal(span)),
         })
     }

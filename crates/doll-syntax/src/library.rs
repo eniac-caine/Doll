@@ -18,7 +18,7 @@ pub const CORE_FUNCTIONS: &[&str] = &[
 
 /// Values every program can use without `use`. A program may give these names its own
 /// values; its own values win.
-pub const CORE_VALUES: &[&str] = &["pi", "e", "today"];
+pub const CORE_VALUES: &[&str] = &["pi", "e", "today", "now"];
 
 pub struct Module {
     pub name: &'static str,
@@ -134,6 +134,11 @@ pub const MODULES: &[Module] = &[
             own("start_of_month", "dates"),
             own("weekday", "dates"),
             own("easter", "dates"),
+            own("date_in", "dates"),
+            own("hour_in", "dates"),
+            own("minute_in", "dates"),
+            own("text_in", "dates"),
+            own("at", "dates"),
         ],
         prelude: "shared choice DayCount is act_360, act_365, act_act, thirty_360, thirty_e_360;
 

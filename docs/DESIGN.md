@@ -1391,7 +1391,7 @@ The compiler is written in Rust and makes native code with Cranelift. MIT licenc
 | **0.5** ✓ | Packages: `doll.toml`, `doll.lock`, `doll new`, `doll add`, `doll update`; reading CSV, Excel and SQLite data: `sales are read from "sales.xlsx" as Sale in USD or stop;` ([packages.md](packages.md)) |
 | **0.6** ✓ | Native machine code (Cranelift) for formulas on `whole`, `approximate` and `yes_no` numbers, in `doll run` and built programs alike; parallel work (`for each loan in loans at the same time`), safe by design and giving the same result as working in order; `realtime` formulas |
 | **0.7** ✓ | Tables: `where`, `sorted by … then …`, `grouped by`, `each … in`, `first of`, `last of`, aggregates over a calculation (`total of amount in sales`); writing CSV, TSV, Excel and SQLite with `write … to`, exactly and never half-written ([types.md](types.md) §21) |
-| 0.8 | Finance dates (module `dates`): day-count conventions (ACT/360, ACT/365, 30/360), holiday calendars, business-day adjustment, payment schedules, timestamps and time zones |
+| **0.8** ✓ | Finance dates (module `dates`): day-count conventions (ACT/360, ACT/365, ACT/ACT ISDA, 30/360, 30E/360), holiday calendars (TARGET2, US federal, NYSE, UK), business-day rules, schedules; the `time` kind, to the nanosecond, with time zones from a built-in database |
 | 0.9 | Working with Excel and Python: Doll formulas callable from a Python package and as Excel functions |
 | 0.10 | Lookups (tables keyed by a name or id) and `repeat … until …` with a limit on the steps, keeping the guarantee that every program ends |
 | 0.11 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |

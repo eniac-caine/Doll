@@ -1,4 +1,4 @@
-# Doll grammar: version 0.7
+# Doll grammar: version 0.8
 
 This document defines exactly which programs version 0.6 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
@@ -86,6 +86,13 @@ DATE = digit digit digit digit "-" digit digit "-" digit digit ;   (no spaces)
 `2026-12-03` is one date token: year, month, day, in the proleptic Gregorian calendar from
 0001-01-01 to 9999-12-31. A date that doesn't exist, such as `2026-02-30`, is reported with
 the number of days that month has. To subtract numbers, put spaces around `-`.
+
+```
+TIME = digit digit ":" digit digit [ ":" digit digit [ "." digit { digit } ] ] ;   (no spaces; up to nine digits after the point)
+```
+
+A time of day, such as `14:30` or `14:30:05.25`, is one token. It is used only after a
+date, to write a time (§5.2): `2026-12-13 14:30 UTC`.
 
 ### 2.6 Text
 
@@ -206,7 +213,7 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 ```
 type      = base_type [ "or" "missing" ] ;
 base_type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" | "yes_no"
-          | "date" | "random"
+          | "date" | "time" | "random"
           | "matrix" [ "of" base_type ]
           | "list" "of" base_type
           | NAME [ "." NAME ] ;
@@ -265,6 +272,7 @@ primary    = NUMBER [ CURRENCY ]
            | PERCENT
            | TEXT
            | DATE
+           | DATE TIME ( CURRENCY | "in" TEXT )     (* the CURRENCY must be UTC *)
            | "yes" | "no"
            | "missing"
            | NAME
@@ -305,6 +313,7 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "text" "of" list_operand
        | ( "year" | "month" | "day" ) "of" primary
        | "days" "between" sum "and" sum
+       | "seconds" "between" sum "and" sum
        | "is" "business" "day" primary
        | "random" "with" "seed" primary
        | "next" ( "normal" | "uniform" ) "from" NAME
@@ -364,7 +373,9 @@ aggregate = "total" | "average" | "largest" | "smallest" | "count" | "median"
 
 ```
 comparison = sum [ unit ( "after" | "before" ) sum ] [ … ] ;
-unit       = "day" | "days" | "week" | "weeks" | "month" | "months" | "year" | "years" ;
+unit       = "day" | "days" | "week" | "weeks" | "month" | "months" | "year" | "years"
+           | "hour" | "hours" | "minute" | "minutes" | "second" | "seconds"
+           | "millisecond" | "milliseconds" ;
 ```
 
 So `30 days after invoice_date` and `n * 2 months before d` read as written, and
@@ -406,7 +417,7 @@ each field of a record item can be used by its name ([types.md](types.md) §21).
 
 ### 5.4 Reserved for later versions
 
-No forms are reserved in version 0.7.
+No forms are reserved in version 0.8.
 
 ---
 

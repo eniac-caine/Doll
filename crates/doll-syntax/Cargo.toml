@@ -7,5 +7,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+# Time zones, with the zone database built in so every machine gives the same answer.
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+
 [lints]
 workspace = true

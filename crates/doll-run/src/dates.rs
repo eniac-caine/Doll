@@ -56,6 +56,14 @@ pub fn format(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// The moment now, from the system clock, in nanoseconds since 1970 (UTC).
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 /// Today's date from the system clock (UTC).
 pub fn today() -> i64 {
     let secs = std::time::SystemTime::now()

@@ -23,7 +23,7 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.7 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.8 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
@@ -382,6 +382,21 @@ open is is_business_day(2026-04-03, us_markets);             // no: Good Friday
 
 The functions are in [docs/library.md](docs/library.md#module-dates).
 
+**Times** are moments, kept to the nanosecond, always written with their zone:
+
+```doll
+use dates;
+
+open is 2026-12-14 09:30 in "America/New_York";      // 2026-12-14T14:30:00Z
+close is at(2026-12-14, "16:00", "America/New_York");
+show seconds between open and close;                  // 23400
+show text_in(open, "Asia/Kolkata");                   // 2026-12-14 20:00:00 +05:30
+fill is 250 milliseconds after open;
+```
+
+Daylight saving is handled the same way on every machine: Doll carries its own time zone
+database.
+
 ---
 
 ## Maths
@@ -725,7 +740,7 @@ file is given.
 | Types | `record` `with` `choice` `missing` |
 | Money | `convert … to … at` `split … into` `round` `half up` `up` `down` `to … decimals` |
 | Lists | `item … of` `total of` `average of` `largest of` `smallest of` `count of` |
-| Dates | `days` `months` `years` `after` `before` `between` `today` |
+| Dates and times | `days` `months` `years` `hours` `minutes` `seconds` `milliseconds` `after` `before` `between` `today` `now` `UTC` |
 | Calculus and solving | `derivative of` `second derivative of` `gradient of` `integral of` `by` `at` `solve` `minimise` `maximise` |
 | Matrices | `matrix` `identity` `transpose of` `determinant of` `inverse of` `elementwise product of` `dot of` |
 | Modules | `use` `from` `as` `shared` |
@@ -749,7 +764,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.5** ✓ | Packages (`doll.toml`, `doll.lock`, `doll new`, `doll add`); reading CSV, Excel and SQLite data |
 | **0.6** ✓ | Native code for number formulas (Cranelift); safe parallelism; `realtime` formulas |
 | **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite; text: `text of`, `+` on texts, module `text` |
-| 0.8 | Finance dates: day-count conventions, holiday calendars, business-day rules, payment schedules, timestamps and time zones |
+| **0.8** ✓ | Finance dates (module `dates`): day counts, holiday calendars, business-day rules, schedules; times to the nanosecond with time zones |
 | 0.9 | Working with Excel and Python: Doll formulas callable from both |
 | 0.10 | Lookups (a table keyed by name or id) and `repeat … until …` with a limit, so every program still ends |
 | 0.11 | Market data, instruments and risk limits, with one codebase for backtest and live |

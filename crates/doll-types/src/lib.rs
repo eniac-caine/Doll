@@ -563,6 +563,7 @@ impl<'p> Checker<'p> {
             TypeKind::Text => Ty::Text,
             TypeKind::YesNo => Ty::YesNo,
             TypeKind::Date => Ty::Date,
+            TypeKind::Time => Ty::Time,
             TypeKind::Matrix(inner) => Ty::Matrix(Box::new(self.resolve(inner, currency))),
             TypeKind::Random => Ty::Random,
             TypeKind::List(inner) => Ty::List(Box::new(self.resolve(inner, currency))),
@@ -1704,6 +1705,17 @@ impl<'p> Checker<'p> {
                             }
                             Val::of(Ty::Date)
                         }
+                        "now" => {
+                            if let Some(ctx) = &self.formula {
+                                let formula = ctx.name.clone();
+                                self.problem_help(
+                                    "A formula can't use `now`, because its answer would change from moment to moment.",
+                                    e.span,
+                                    format!("add the time as an input of `{formula}`"),
+                                );
+                            }
+                            Val::of(Ty::Time)
+                        }
                         _ => {
                             self.unknown_name(n, e.span);
                             Val::unknown()
@@ -2002,8 +2014,86 @@ impl<'p> Checker<'p> {
                 self.expect_count(&a, amount.span, &format!("The number of {}", unit.word()));
                 let d = self.expr(date);
                 let d = self.present(d, date.span);
-                self.expect_date(&d, date.span);
-                Val::of(Ty::Date)
+                match d.ty {
+                    Ty::Time if unit.nanos().is_none() => {
+                        self.problem_help(
+                            format!("A time can't move by {}: they have no fixed length.", unit.word()),
+                            e.span,
+                            "move by days, hours, minutes or seconds, or move the date in a time zone with `date_in` and `at`",
+                        );
+                        Val::unknown()
+                    }
+                    Ty::Time => Val::of(Ty::Time),
+                    _ if unit.nanos().is_some_and(|n| n < 86_400_000_000_000) => {
+                        if !matches!(d.ty, Ty::Unknown) {
+                            self.problem_help(
+                                format!(
+                                    "A date has no time of day, so it can't move by {}.",
+                                    unit.word()
+                                ),
+                                e.span,
+                                "use a time, such as `2026-12-13 09:30 UTC`",
+                            );
+                        }
+                        Val::unknown()
+                    }
+                    _ => {
+                        self.expect_date(&d, date.span);
+                        Val::of(Ty::Date)
+                    }
+                }
+            }
+            ExprKind::Time {
+                year,
+                month,
+                day,
+                nanos,
+                zone,
+            } => {
+                let tz = match zone {
+                    None => Some(jiff_utc()),
+                    Some(z) => doll_syntax::time::zone(z),
+                };
+                match tz {
+                    None => {
+                        let z = zone.clone().unwrap_or_default();
+                        let names = doll_syntax::time::zone_names();
+                        let help = match closest(&z, names.iter().map(String::as_str)) {
+                            Some(near) => format!("did you mean \"{near}\"?"),
+                            None => "zones are named like \"Europe/London\", \"America/New_York\" or \"Asia/Kolkata\"".into(),
+                        };
+                        self.problem_help(
+                            format!("There's no time zone called \"{z}\"."),
+                            e.span,
+                            help,
+                        );
+                    }
+                    Some(tz) => {
+                        if let Err(why) =
+                            doll_syntax::time::moment(&tz, *year, *month, *day, *nanos)
+                        {
+                            self.problem(why, e.span);
+                        }
+                    }
+                }
+                Val::of(Ty::Time)
+            }
+            ExprKind::SecondsBetween { from, to } => {
+                for side in [from, to] {
+                    let t = self.expr(side);
+                    let t = self.present(t, side.span);
+                    if !matches!(t.ty, Ty::Time | Ty::Unknown) {
+                        self.problem_help(
+                            format!(
+                                "`seconds between` needs two times, but this is {}.",
+                                t.ty.describe()
+                            ),
+                            side.span,
+                            "for dates, write `days between`",
+                        );
+                    }
+                }
+                Val::of(Ty::Decimal)
             }
             ExprKind::DaysBetween { from, to } => {
                 for side in [from, to] {
@@ -2843,7 +2933,7 @@ impl<'p> Checker<'p> {
                     );
                 }
             }
-            (Ty::Date, Ty::Date) => {}
+            (Ty::Date, Ty::Date) | (Ty::Time, Ty::Time) => {}
             (Ty::Text, Ty::Text) | (Ty::YesNo, Ty::YesNo) => {
                 if !equality {
                     self.problem(
@@ -3056,3 +3146,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+fn jiff_utc() -> doll_syntax::time::Zone {
+    doll_syntax::time::utc()
+}

@@ -30,6 +30,8 @@ pub enum Ty {
     Text,
     YesNo,
     Date,
+    /// A moment in time, to the nanosecond.
+    Time,
     /// A seeded random number generator, from module `random`.
     Random,
     List(Box<Ty>),
@@ -70,6 +72,7 @@ impl Ty {
             Ty::Text => "text".into(),
             Ty::YesNo => "yes or no".into(),
             Ty::Date => "a date".into(),
+            Ty::Time => "a time".into(),
             Ty::Random => "a random generator".into(),
             Ty::List(t) => format!("a list of {}", t.plural()),
             Ty::Matrix(t) => format!("a matrix of {}", t.plural()),
@@ -100,6 +103,7 @@ impl Ty {
             Ty::Text => "texts".into(),
             Ty::YesNo => "yes or no values".into(),
             Ty::Date => "dates".into(),
+            Ty::Time => "times".into(),
             Ty::Random => "random generators".into(),
             Ty::List(t) => format!("lists of {}", t.plural()),
             Ty::Matrix(t) => format!("matrices of {}", t.plural()),
