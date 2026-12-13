@@ -50,9 +50,9 @@ jobs:
       - name: Package
         run: |
           npm run package
-          mkdir dist
-          mv doll.vsix dist/doll-vscode.vsix
-          cd dist
+          mkdir release-files
+          mv doll.vsix release-files/doll-vscode.vsix
+          cd release-files
           sha256sum doll-vscode.vsix > doll-vscode.vsix.sha256
           cat doll-vscode.vsix.sha256
       - name: Publish on GitHub
@@ -67,15 +67,15 @@ jobs:
           The Doll installers add it automatically when VS Code is installed. To add it by
           hand: \`code --install-extension doll-vscode.vsix\`.
           NOTES
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          gh release create "${GITHUB_REF_NAME}" release-files/* \
             --title "Doll for VS Code ${VERSION}" --notes-file notes.md --latest=false
           # The fixed place the installers download from.
           latest_notes="The newest Doll extension for VS Code: version ${VERSION} (${GITHUB_REF_NAME}). The installers download it from here."
           if gh release view vscode-latest >/dev/null 2>&1; then
-            gh release upload vscode-latest dist/* --clobber
+            gh release upload vscode-latest release-files/* --clobber
             gh release edit vscode-latest --notes "$latest_notes" --title "Doll for VS Code (latest: ${VERSION})"
           else
-            gh release create vscode-latest dist/* --target "${GITHUB_SHA}" --prerelease --latest=false \
+            gh release create vscode-latest release-files/* --target "${GITHUB_SHA}" --prerelease --latest=false \
               --title "Doll for VS Code (latest: ${VERSION})" --notes "$latest_notes"
           fi
       - name: Publish to the Marketplace and Open VSX
@@ -83,5 +83,5 @@ jobs:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
-          if [ -n "$VSCE_PAT" ]; then npx --yes @vscode/vsce publish --packagePath dist/doll-vscode.vsix; else echo "No VSCE_PAT secret: not published to the Marketplace."; fi
-          if [ -n "$OVSX_PAT" ]; then npx --yes ovsx publish dist/doll-vscode.vsix -p "$OVSX_PAT"; else echo "No OVSX_PAT secret: not published to Open VSX."; fi
+          if [ -n "$VSCE_PAT" ]; then npx --yes @vscode/vsce publish --packagePath release-files/doll-vscode.vsix; else echo "No VSCE_PAT secret: not published to the Marketplace."; fi
+          if [ -n "$OVSX_PAT" ]; then npx --yes ovsx publish release-files/doll-vscode.vsix -p "$OVSX_PAT"; else echo "No OVSX_PAT secret: not published to Open VSX."; fi
