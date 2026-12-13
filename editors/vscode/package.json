@@ -2,7 +2,7 @@
   "name": "doll",
   "displayName": "Doll",
   "description": "The Doll programming language for money: colours, problems as you type, hover, completion, go to definition, formatting and a run button.",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "publisher": "eniac-caine",
   "license": "MIT",
   "icon": "images/icon.png",
