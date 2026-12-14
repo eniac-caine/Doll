@@ -1,0 +1,17 @@
+[package]
+name = "doll-serve"
+description = "Calls the formulas of a Doll program from other languages, as JSON lines (`doll serve`)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doll-syntax = { path = "../doll-syntax" }
+doll-load = { path = "../doll-load" }
+doll-run = { path = "../doll-run" }
+serde_json = "1"
+
+[lints]
+workspace = true

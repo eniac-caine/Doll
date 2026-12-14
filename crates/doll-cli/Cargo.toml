@@ -18,6 +18,8 @@ doll-load = { path = "../doll-load" }
 doll-run = { path = "../doll-run" }
 doll-pkg = { path = "../doll-pkg" }
 doll-lsp = { path = "../doll-lsp" }
+doll-serve = { path = "../doll-serve" }
+serde_json = "1"
 
 [lints]
 workspace = true

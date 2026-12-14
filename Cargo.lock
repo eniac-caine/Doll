@@ -337,20 +337,22 @@ dependencies = [
 
 [[package]]
 name = "doll-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "doll-load",
  "doll-lsp",
  "doll-pkg",
  "doll-run",
+ "doll-serve",
  "doll-syntax",
  "doll-types",
  "enable-ansi-support",
+ "serde_json",
 ]
 
 [[package]]
 name = "doll-data"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "calamine",
  "rusqlite",
@@ -359,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "doll-load"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "doll-syntax",
  "doll-types",
@@ -367,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "doll-lsp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "doll-load",
  "doll-pkg",
@@ -381,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "doll-native"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -394,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "doll-pkg"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "doll-syntax",
  "toml_edit",
@@ -402,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "doll-run"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "doll-data",
  "doll-load",
@@ -418,15 +420,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "doll-serve"
+version = "0.9.0"
+dependencies = [
+ "doll-load",
+ "doll-run",
+ "doll-syntax",
+ "serde_json",
+]
+
+[[package]]
 name = "doll-syntax"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "jiff",
 ]
 
 [[package]]
 name = "doll-types"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "doll-syntax",
 ]

@@ -26,6 +26,8 @@ Commands:
            `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`
   update   Move Git dependencies to their latest commits and rewrite doll.lock
   lsp      Start the language server that editors such as VS Code use
+  serve    Let other programs call a file's formulas, as JSON lines on stdin and
+           stdout (used by the `doll` package for Python and Excel)
   welcome  Show the welcome and how to start
   upgrade  Show how to move to the newest Doll
   tokens   Show how Doll splits a file into tokens
@@ -140,6 +142,7 @@ fn main() -> ExitCode {
         },
         Some("add") => add(&args[1..]),
         Some("fmt") => fmt(&args[1..]),
+        Some("serve") => with_target(file, "serve", serve),
         Some("lsp") => match doll_lsp::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -715,6 +718,29 @@ fn load_checked(target: &Target, files: &dyn Files) -> Option<Loaded> {
     } else {
         report(&loaded, &problems);
         None
+    }
+}
+
+/// `doll serve`: the formulas of a program, for other languages. Problems go out as
+/// JSON too, so the program on the other end can show them.
+fn serve(target: &Target) -> ExitCode {
+    let path = target.main.as_str();
+    let loaded = match doll_load::load_with(path, &DiskFiles, &target.packages) {
+        Ok(l) => l,
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({ "error": format!("Can't read {path}: {e}") })
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let ok = loaded.check().is_empty();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    match doll_serve::serve(&loaded, stdin.lock(), stdout.lock()) {
+        Ok(()) if ok => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
     }
 }
 

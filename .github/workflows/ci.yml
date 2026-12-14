@@ -41,3 +41,31 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo run -q -p doll-cli -- fmt --check examples
 
+  # The Python package, against the doll just built.
+  python:
+    name: Python (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build doll
+        run: cargo build -p doll-cli
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the package
+        shell: bash
+        env:
+          DOLL_PATH: ${{ github.workspace }}/target/debug/doll
+        run: python -W error::ResourceWarning -m unittest discover -s python/tests -v
+

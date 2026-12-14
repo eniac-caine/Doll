@@ -17,6 +17,7 @@ mod matrix;
 pub mod num;
 mod parallel;
 pub mod rng;
+mod session;
 mod signal;
 mod stdlib;
 mod tables;
@@ -24,6 +25,7 @@ mod text;
 mod value;
 
 pub use decimal::{ArithError, Dec, Rounding};
+pub use session::{FormulaInfo, Session};
 pub use value::{Record, Value, minor_units};
 
 use doll_syntax::ast::{
@@ -120,6 +122,15 @@ fn untag(mut d: Diagnostic) -> Diagnostic {
 
 impl<'p, 'o> Interp<'p, 'o> {
     fn new(program: &'p Program, out: &'o mut dyn Write, options: &Options) -> Interp<'p, 'o> {
+        Self::with_native(program, out, options, native_for(program, options))
+    }
+
+    fn with_native(
+        program: &'p Program,
+        out: &'o mut dyn Write,
+        options: &Options,
+        native: Option<Arc<doll_native::Native>>,
+    ) -> Interp<'p, 'o> {
         let mut interp = Interp {
             formulas: HashMap::new(),
             records: HashMap::new(),
@@ -134,7 +145,7 @@ impl<'p, 'o> Interp<'p, 'o> {
             capture: None,
             effects: Vec::new(),
             in_worker: false,
-            native: native_for(program, options),
+            native,
         };
         for stmt in &program.statements {
             match &stmt.kind {

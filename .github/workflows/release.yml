@@ -89,10 +89,43 @@ jobs:
           name: doll-${{ matrix.target }}
           path: dist/*
 
+  # The Python package: one wheel for every platform, versioned with the language.
+  python:
+    name: Build the Python package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - name: Check the package's version matches
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' python/pyproject.toml)
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "The tag is ${GITHUB_REF_NAME}, but python/pyproject.toml says $version." >&2
+            exit 1
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: |
+          python -m pip wheel ./python --no-deps -w dist
+          cd dist
+          for f in *.whl; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python
+          path: dist/*
+
   # The installers, run the way people run them, against the builds just made.
   try-installers:
     name: Try the installer (${{ matrix.os }})
-    needs: build
+    needs: [build, python]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -186,7 +219,21 @@ jobs:
           the installer also adds the newest Doll extension for VS Code, which has its own
           releases (\`vscode-v…\`). Each file below has a \`.sha256\` checksum, which the
           installers check.
+
+          For Python and Excel: \`pip install\` the \`doll_lang-…whl\` file below (see
+          [python/README.md](https://github.com/${GH_REPO}/blob/main/python/README.md)).
           EOF
           gh release create "${GITHUB_REF_NAME}" builds/* \
             --title "Doll ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md --latest
+      # The Python package also goes to PyPI once its token is a repository secret.
+      - name: Publish the Python package to PyPI
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: |
+          if [ -n "$PYPI_TOKEN" ]; then
+            python3 -m pip install --quiet twine
+            python3 -m twine upload --non-interactive -u __token__ -p "$PYPI_TOKEN" builds/*.whl
+          else
+            echo "No PYPI_TOKEN secret: the Python package is on the release only."
+          fi

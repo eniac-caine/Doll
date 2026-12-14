@@ -23,7 +23,7 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.8 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.9 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
@@ -85,6 +85,7 @@ Nothing else is needed: no Rust and no C compiler. The
 - [Maths](#maths)
 - [Modules and packages](#modules-and-packages)
 - [Working with tables](#working-with-tables)
+- [Python and Excel](#python-and-excel)
 - [Safety model](#safety-model)
 - [Deliberately left out](#deliberately-left-out)
 - [How Doll is compiled](#how-doll-is-compiled)
@@ -610,6 +611,29 @@ Its other functions are `length`, `upper`, `lower`, `trim`, `contains`, `starts_
 
 ---
 
+## Python and Excel
+
+Doll formulas can be called from Python, and from Excel through
+[xlwings](https://www.xlwings.org), with every number kept exact. Install Doll, then the
+package from the release (`pip install` its `doll_lang-…whl`):
+
+```python
+from doll import Doll, Money, Percent
+
+with Doll("loans.doll") as loans:
+    loans.monthly_payment(Money("200000", "USD"), Percent("6"), 360)   # Money('1199.10', 'USD')
+    loans.call_many("monthly_payment", rows)                           # one round trip for many rows
+```
+
+`python -m doll.excel loans.doll --currency USD > loans_excel.py` writes an xlwings
+module that makes each formula an Excel function: `=monthly_payment(200000, 6%, 360)`.
+
+Underneath, `doll serve loans.doll` answers formula calls as JSON lines on stdin and
+stdout, so any language can use it. Money, decimals and percentages travel as exact text.
+Details are in [python/README.md](python/README.md) and `crates/doll-serve`.
+
+---
+
 ## Safety model
 
 Doll provides the guarantees Rust is known for. The compiler does the work, so the
@@ -720,6 +744,7 @@ doll test  model.doll     # run the tests in the file
 doll new   loan_tools     # make a package
 doll add   rates --git <url> --tag v1   # add a dependency (or --path ../rates)
 doll update               # move Git dependencies to their latest commits
+doll serve loans.doll     # let Python, Excel and other programs call its formulas (JSON lines)
 ```
 
 Inside a package, `doll run`, `check`, `test` and `build` work on its `main.doll` when no
@@ -765,7 +790,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.6** ✓ | Native code for number formulas (Cranelift); safe parallelism; `realtime` formulas |
 | **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite; text: `text of`, `+` on texts, module `text` |
 | **0.8** ✓ | Finance dates (module `dates`): day counts, holiday calendars, business-day rules, schedules; times to the nanosecond with time zones |
-| 0.9 | Working with Excel and Python: Doll formulas callable from both |
+| **0.9** ✓ | Python and Excel: `doll serve`, the `doll` Python package (exact `Money`, `Percent`, `Decimal`, dates and times), Excel functions through xlwings |
 | 0.10 | Lookups (a table keyed by name or id) and `repeat … until …` with a limit, so every program still ends |
 | 0.11 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |

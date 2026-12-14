@@ -211,4 +211,9 @@ work, including `doll lsp`, goes to `main`; colours, snippets and the extension'
 to `vscode` (see `DEVELOPING.md` there). When the language adds words, add their colours
 on `vscode` too.
 
+The Python package (`python/`) belongs to the language: it speaks `doll serve`'s
+protocol, so it lives on `main`, has the language's version (`python/pyproject.toml`
+must match `Cargo.toml`), and ships in the language's release as a wheel. Run its tests
+with `DOLL_PATH=target/debug/doll python -m unittest discover -s python/tests`.
+
 Questions? Ask in [Discussions](https://github.com/eniac-caine/Doll/discussions). Thank you for making finance software safer.

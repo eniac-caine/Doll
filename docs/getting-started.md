@@ -230,7 +230,26 @@ write north to "north.xlsx" sheet "North";
 `where`, `sorted by`, `grouped by` and `each … in` are explained in the
 [README](../README.md#working-with-tables).
 
-## 8. Sharing your program
+## 8. From Python and Excel
+
+Every formula whose inputs declare their kinds can be called from Python:
+
+```
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.9.0-py3-none-any.whl
+```
+
+```python
+from doll import Doll, Money, Percent
+
+with Doll("loans.doll") as loans:
+    print(loans.monthly_payment(Money("200000", "USD"), Percent("6"), 360))   # 1199.10 USD
+```
+
+For Excel, `python -m doll.excel loans.doll --currency USD > loans_excel.py` makes an
+[xlwings](https://www.xlwings.org) module, and the formulas become Excel functions. See
+[python/README.md](../python/README.md).
+
+## 9. Sharing your program
 
 ```
 doll build
@@ -239,7 +258,7 @@ doll build
 in a project called `my_app` makes `my_app` (on Windows, `my_app.exe`). Copy it to any computer of the same kind and it
 runs there, with no Doll installed.
 
-## 9. Updating and removing
+## 10. Updating and removing
 
 To move to the newest Doll, run the install command again (`doll upgrade` shows it).
 Your projects stay as they are.
