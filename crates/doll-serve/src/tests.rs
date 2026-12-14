@@ -149,6 +149,41 @@ fn lookups_in_and_out() {
 }
 
 #[test]
+fn strategies_decide_live_with_their_limits() {
+    let src = "use market;
+strategy s(bars as list of Bar, position as Position) {
+    limit position to 10;
+    latest is last of bars or stop;
+    if latest.close > latest.open {
+        buy 6 at latest.close;
+    }
+}
+";
+    let bar = json!({ "time": "2026-01-05T21:00:00Z", "open": "100 USD", "high": "102 USD",
+        "low": "99 USD", "close": "101.25 USD", "volume": 10 });
+    let position = |q: i64| json!({ "quantity": q, "average_price": "100 USD", "profit": "0 USD" });
+    let out = session(
+        src,
+        &[
+            json!({ "id": 1, "call": "s", "args": [[bar], position(0)] }),
+            json!({ "id": 2, "call": "s", "args": [[bar], position(5)] }),
+        ],
+    );
+    assert_eq!(out[0]["formulas"][0]["inputs"][0]["kind"], "list of Bar");
+    let order = json!({ "record": "Order", "fields": {
+        "side": { "choice": "buying" }, "quantity": { "whole": 6 },
+        "price": { "money": "101.25", "currency": "USD" } } });
+    assert_eq!(
+        out[1]["value"],
+        json!({ "record": "Decision", "fields": { "orders": { "list": [order] }, "refused": { "list": [] } } })
+    );
+    assert_eq!(
+        out[2]["value"]["fields"]["refused"]["list"][0]["fields"]["reason"],
+        json!({ "text": "This order would make the position 11, beyond the position limit of 10." })
+    );
+}
+
+#[test]
 fn many_rows_in_one_request() {
     let out = session(
         LOANS,

@@ -87,13 +87,23 @@ pub enum StmtKind {
         body: Block,
         parallel: bool,
     },
-    /// `formula name(params) { }`, or `realtime formula …`.
+    /// `formula name(params) { }`, or `realtime formula …`, or `strategy name(bars,
+    /// position) { }`, which decides with `buy` and `sell` instead of answering.
     Formula {
         name: Name,
         params: Vec<Param>,
         body: Block,
         realtime: bool,
+        strategy: bool,
     },
+    /// `buy quantity [at price];` or `sell …`, inside a strategy.
+    Order {
+        side: Side,
+        quantity: Expr,
+        price: Option<Expr>,
+    },
+    /// `limit position to 100;`, at the top of a strategy.
+    Limit { what: Name, value: Expr },
     /// `record Name { field as kind; … }`
     Record { name: Name, fields: Vec<Field> },
     /// `choice Name is a, b, c;`
@@ -113,6 +123,25 @@ pub enum StmtKind {
     /// `write sales to "out.csv" [sheet "…" | table "…"] [column "…"];`
     Write(Box<WriteData>),
 }
+
+/// The side of an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+impl Side {
+    pub fn word(self) -> &'static str {
+        match self {
+            Side::Buy => "buy",
+            Side::Sell => "sell",
+        }
+    }
+}
+
+/// The limits a strategy can declare.
+pub const LIMITS: &[&str] = &["position", "order", "loss"];
 
 /// What `write … to` writes, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,6 +475,13 @@ pub enum ExprKind {
     LookupPart {
         part: LookupPart,
         table: Box<Expr>,
+    },
+    /// `backtest strategy over bars for instrument starting with cash`
+    Backtest {
+        strategy: Name,
+        bars: Box<Expr>,
+        instrument: Box<Expr>,
+        cash: Box<Expr>,
     },
 }
 
@@ -1150,6 +1186,18 @@ impl Expr {
             ExprKind::Each { value, list } => {
                 format!("(each {} {})", value.to_sexpr(), list.to_sexpr())
             }
+            ExprKind::Backtest {
+                strategy,
+                bars,
+                instrument,
+                cash,
+            } => format!(
+                "(backtest {} {} {} {})",
+                strategy.text,
+                bars.to_sexpr(),
+                instrument.to_sexpr(),
+                cash.to_sexpr()
+            ),
             ExprKind::NextRandom {
                 distribution,
                 generator,

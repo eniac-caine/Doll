@@ -10,7 +10,7 @@
 
 use crate::value::Value;
 use crate::{Flow, Interp, R, Slot, internal};
-use doll_syntax::ast::{BinaryOp, Block, Field, Name, Param};
+use doll_syntax::ast::{BinaryOp, Block, Field, Name};
 use doll_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -125,6 +125,7 @@ fn work<'p>(
             effects: Vec::new(),
             in_worker: true,
             native: parts.native.clone(),
+            strategy: None,
         };
         let problem = match worker.block(body, Some((var, item.clone()))) {
             Ok(Flow::Next) => None,
@@ -152,7 +153,7 @@ fn work<'p>(
 
 /// What every item needs from the program, shared by the threads.
 struct Parts<'p> {
-    formulas: HashMap<&'p str, (&'p [Param], &'p Block)>,
+    formulas: HashMap<&'p str, crate::Callable<'p>>,
     records: HashMap<&'p str, &'p [Field]>,
     options: HashSet<&'p str>,
     choices: HashMap<&'p str, &'p [Name]>,

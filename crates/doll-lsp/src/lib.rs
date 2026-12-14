@@ -65,6 +65,26 @@ const PHRASES: &[(&str, &str)] = &[
         "until",
         "a loop with a limit: `repeat at most 100 times until change < 0.001 { … }`",
     ),
+    (
+        "strategy",
+        "decides with `buy` and `sell`: `strategy name(bars as list of Bar, position as Position) { … }`",
+    ),
+    (
+        "buy",
+        "an order in a strategy: `buy 10;` or `buy 10 at 182.40 USD;`",
+    ),
+    (
+        "sell",
+        "an order in a strategy: `sell 10;` or `sell 10 at 182.40 USD;`",
+    ),
+    (
+        "limit",
+        "a risk limit at the top of a strategy: `limit position to 100;`, `limit order to 20;`, `limit loss to 5_000 USD;`",
+    ),
+    (
+        "backtest",
+        "runs a strategy over past bars: `backtest s over bars for es starting with 100_000 USD`",
+    ),
     ("descending", "largest first, after `sorted by`"),
     ("then", "a second sort key: `sorted by region then amount`"),
     ("first", "the first item, or missing: `first of sales`"),

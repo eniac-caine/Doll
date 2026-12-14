@@ -282,6 +282,35 @@ the month before, then the next).
 ends: quarterly from 31 January gives 30 April, 31 July, 31 October. To move schedule
 dates to business days: `each adjust(it, euro_target, modified_following) in dates`.
 
+## Module `market`
+
+Records and functions for strategies and backtests (rules in [types.md](types.md) §25).
+All money in one record is in one currency.
+
+| Record | Fields |
+|---|---|
+| `Bar` | `time` (time), `open`, `high`, `low`, `close` (money), `volume` (whole) |
+| `Instrument` | `symbol` (text), `tick` (money: the smallest price step), `multiplier` (decimal: value of a price move of 1 per unit, such as 50 for an index future), `commission` (money per unit) |
+| `Position` | `quantity` (whole: above zero long, below zero short), `average_price` (money), `profit` (money: the gain or loss so far) |
+| `Order` | `side` (`buying` or `selling`, choice `Side`), `quantity` (whole), `price` (money, or missing for a market order) |
+| `Refusal` | `order` (Order), `reason` (text) |
+| `Decision` | `orders` (list of Order), `refused` (list of Refusal) |
+| `Fill` | `time`, `side`, `quantity`, `price`, `commission` (the total for the fill) |
+| `Backtest` | `start`, `finish`, `profit` (money), `growth`, `drawdown` (percent), `fills` (list of Fill), `equity` (list of money, one per bar), `refused` (whole) |
+
+Bars read from a file need a `time` column such as `2026-01-05T21:00:00Z`:
+`bars are read from "bars.csv" as Bar in USD or stop;`.
+
+Prices and ticks are money in one currency, or numbers. A tick must be above zero.
+
+| Function | Gives |
+|---|---|
+| `round_to_tick(price, tick)` | the nearest whole number of ticks; halfway goes to the even one |
+| `tick_below(price, tick)` | the highest whole number of ticks at or below the price |
+| `tick_above(price, tick)` | the lowest whole number of ticks at or above the price |
+| `on_tick(price, tick)` | `yes` if the price is a whole number of ticks |
+| `ticks_between(from, to, tick)` | `(to − from) / tick` as a whole number; stops if it isn't one |
+
 ## Module `text`
 
 `use text;` brings in functions for working with text and laying out reports. Lengths

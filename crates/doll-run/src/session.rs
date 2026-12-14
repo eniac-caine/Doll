@@ -67,7 +67,7 @@ impl<'p> Session<'p> {
             .find(|k| **k == name || doll_syntax::display_name(k) == name)
             .copied()
             .ok_or_else(|| format!("There's no formula called `{name}`."))?;
-        let (params, body) = interp.formulas[key];
+        let (params, body, strategy) = interp.formulas[key];
         if params.len() != args.len() {
             return Err(format!(
                 "`{name}` takes {} input{}, but this gives {}.",
@@ -94,6 +94,17 @@ impl<'p> Session<'p> {
                 None => (v, None),
             };
             scope.insert(param.name.text.as_str(), Slot { value: v, decimals });
+        }
+        if strategy {
+            let position = params
+                .get(1)
+                .and_then(|p| scope.get(p.name.text.as_str()))
+                .map(|s| s.value.clone())
+                .ok_or_else(|| format!("`{name}` is a strategy without a position."))?;
+            let span = params[0].name.span;
+            return interp
+                .run_strategy(body, scope, &position, span)
+                .map_err(|d| doll_syntax::untag(&d.message));
         }
         interp.scopes = vec![scope];
         interp.formula_depth = 1;

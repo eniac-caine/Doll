@@ -213,6 +213,75 @@ shared record Installment {
 }
 ",
     },
+    Module {
+        name: "market",
+        functions: &[
+            own("round_to_tick", "market"),
+            own("tick_below", "market"),
+            own("tick_above", "market"),
+            own("on_tick", "market"),
+            own("ticks_between", "market"),
+        ],
+        prelude: "shared choice Side is buying, selling;
+
+shared record Bar {
+    time as time;
+    open as money;
+    high as money;
+    low as money;
+    close as money;
+    volume as whole;
+}
+
+shared record Instrument {
+    symbol as text;
+    tick as money;
+    multiplier as decimal;
+    commission as money;
+}
+
+shared record Position {
+    quantity as whole;
+    average_price as money;
+    profit as money;
+}
+
+shared record Order {
+    side as Side;
+    quantity as whole;
+    price as money or missing;
+}
+
+shared record Refusal {
+    order as Order;
+    reason as text;
+}
+
+shared record Decision {
+    orders as list of Order;
+    refused as list of Refusal;
+}
+
+shared record Fill {
+    time as time;
+    side as Side;
+    quantity as whole;
+    price as money;
+    commission as money;
+}
+
+shared record Backtest {
+    start as money;
+    finish as money;
+    profit as money;
+    growth as percent;
+    drawdown as percent;
+    fills as list of Fill;
+    equity as list of money;
+    refused as whole;
+}
+",
+    },
 ];
 
 /// Standard modules that later versions add.

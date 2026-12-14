@@ -8,6 +8,7 @@
 mod data;
 mod library;
 mod lookups;
+mod market;
 mod maths;
 mod speed;
 mod tables;
@@ -109,7 +110,8 @@ pub fn check_with_facts(
         defs.push((*span, format!("choice `{name}`: {}", options.join(", "))));
     }
     for (name, def) in &checker.formulas {
-        defs.push((def.name.span, format!("formula `{name}`")));
+        let what = if def.strategy { "strategy" } else { "formula" };
+        defs.push((def.name.span, format!("{what} `{name}`")));
     }
     for (span, description) in defs {
         checker.fact(span, description, Some(span));
@@ -235,6 +237,8 @@ struct FormulaDef<'p> {
     params: &'p [Param],
     body: &'p Block,
     realtime: bool,
+    /// A `strategy`, which decides with `buy` and `sell` instead of answering.
+    strategy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -263,6 +267,8 @@ struct FormulaCtx {
     name: String,
     /// A `realtime formula`, which must always be fast.
     realtime: bool,
+    /// A strategy, which can `buy`, `sell` and `limit`.
+    strategy: bool,
     answers: Vec<(Ty, Option<u32>, Span)>,
     can_fail: bool,
 }
@@ -461,6 +467,7 @@ impl<'p> Checker<'p> {
                     params,
                     body,
                     realtime,
+                    strategy,
                 } => {
                     if BUILTINS.contains(&name.text.as_str()) {
                         self.problem_help(
@@ -492,6 +499,7 @@ impl<'p> Checker<'p> {
                                 params,
                                 body,
                                 realtime: *realtime,
+                                strategy: *strategy,
                             },
                         );
                     }
@@ -1094,7 +1102,17 @@ impl<'p> Checker<'p> {
                 let v = self.present(v, condition.span);
                 self.expect_yes_no(&v, condition.span);
             }
+            StmtKind::Order {
+                side,
+                quantity,
+                price,
+            } => self.order(*side, quantity, price.as_ref(), stmt.span),
+            StmtKind::Limit { what, value } => self.limit(what, value, stmt.span),
             StmtKind::Answer(value) => {
+                if self.strategy_answers(stmt.span, "answer") {
+                    self.expr(value);
+                    return true;
+                }
                 let v = if let ExprKind::Missing = value.kind {
                     Val::exact(Ty::Maybe(Box::new(Ty::Unknown)), Some(0))
                 } else {
@@ -1106,6 +1124,9 @@ impl<'p> Checker<'p> {
                 return true;
             }
             StmtKind::Fail(reason) => {
+                if self.strategy_answers(stmt.span, "fail") {
+                    return true;
+                }
                 let v = self.expr(reason);
                 if !matches!(v.ty, Ty::Text | Ty::Unknown) {
                     self.problem_help(
@@ -1383,11 +1404,28 @@ impl<'p> Checker<'p> {
             };
             tys.push(ty);
         }
+        if def.strategy {
+            self.strategy_shape(def);
+        }
         self.run_formula(def, tys);
+    }
+
+    /// The answer of `def` for inputs of kinds `tys`, worked out once for each.
+    fn answer_for(&mut self, def: FormulaDef<'p>, tys: Vec<Ty>) -> Answer {
+        let key = (def.name.text.clone(), tys);
+        match self.cache.get(&key) {
+            Some(a) => a.clone(),
+            None => {
+                let a = self.run_formula(def, key.1.clone());
+                self.cache.insert(key, a.clone());
+                a
+            }
+        }
     }
 
     /// Checks a formula's body with the given input kinds and returns its answer.
     fn run_formula(&mut self, def: FormulaDef<'p>, tys: Vec<Ty>) -> Answer {
+        let decision = def.strategy.then(|| self.decision(&tys));
         let inputs = def
             .params
             .iter()
@@ -1416,6 +1454,7 @@ impl<'p> Checker<'p> {
         let saved_ctx = self.formula.replace(FormulaCtx {
             name: def.name.text.clone(),
             realtime: def.realtime,
+            strategy: def.strategy,
             answers: Vec::new(),
             can_fail: false,
         });
@@ -1428,6 +1467,13 @@ impl<'p> Checker<'p> {
         self.scopes = saved_scopes;
         self.parallel = saved_parallel;
 
+        if let Some(ty) = decision {
+            return Answer {
+                ty,
+                places: None,
+                can_fail: false,
+            };
+        }
         if !always {
             self.problem_help(
                 format!("`{}` doesn't always give an answer.", def.name.text),
@@ -1609,15 +1655,7 @@ impl<'p> Checker<'p> {
             return Val::unknown();
         }
 
-        let key = (name.to_string(), tys);
-        let answer = match self.cache.get(&key) {
-            Some(a) => a.clone(),
-            None => {
-                let a = self.run_formula(def, key.1.clone());
-                self.cache.insert(key, a.clone());
-                a
-            }
-        };
+        let answer = self.answer_for(def, tys);
         let ty = if answer.can_fail {
             Ty::Fallible(Box::new(answer.ty))
         } else {
@@ -2038,6 +2076,12 @@ impl<'p> Checker<'p> {
             ExprKind::Lookup(_) | ExprKind::LookupKey { .. } | ExprKind::LookupPart { .. } => {
                 self.lookup_expr(e)
             }
+            ExprKind::Backtest {
+                strategy,
+                bars,
+                instrument,
+                cash,
+            } => self.backtest(strategy, bars, instrument, cash),
             ExprKind::Date { .. } => Val::of(Ty::Date),
             ExprKind::DateShift {
                 amount, unit, date, ..

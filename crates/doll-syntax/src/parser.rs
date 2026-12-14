@@ -348,7 +348,7 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Check) => self.check_stmt()?,
             T::Keyword(K::Repeat) => self.repeat_stmt()?,
             T::Keyword(K::For) => self.for_stmt()?,
-            T::Keyword(K::Formula) => self.formula_stmt(top_level, false)?,
+            T::Keyword(K::Formula) => self.formula_stmt(top_level, false, false)?,
             T::Keyword(K::Answer) => self.answer_stmt()?,
             T::Keyword(K::Fail) => self.fail_stmt()?,
             T::Keyword(K::Use) => self.use_stmt(top_level)?,
@@ -397,6 +397,17 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Add) => self.add_stmt()?,
             T::Keyword(K::Subtract) => self.subtract_stmt()?,
             T::Name if self.at_word("write") && self.write_follows() => self.write_stmt()?,
+            T::Name
+                if self.at_word("strategy")
+                    && *self.nth_kind(1) == T::Name
+                    && *self.nth_kind(2) == T::LParen =>
+            {
+                self.formula_stmt(top_level, false, true)?
+            }
+            T::Name if (self.at_word("buy") || self.at_word("sell")) && self.write_follows() => {
+                self.order_stmt()?
+            }
+            T::Name if self.at_word("limit") && self.write_follows() => self.limit_stmt()?,
             T::Name => self.name_stmt()?,
 
             T::Keyword(K::Realtime) => {
@@ -408,7 +419,7 @@ impl<'a> Parser<'a> {
                         Some("write `realtime formula spread(bid as whole, ask as whole) { … }`."),
                     ));
                 }
-                self.formula_stmt(top_level, true)?
+                self.formula_stmt(top_level, true, false)?
             }
             T::Keyword(K::Otherwise) => {
                 return Err(self.error_here(
@@ -757,13 +768,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn formula_stmt(&mut self, top_level: bool, realtime: bool) -> PResult<StmtKind> {
+    fn formula_stmt(
+        &mut self,
+        top_level: bool,
+        realtime: bool,
+        strategy: bool,
+    ) -> PResult<StmtKind> {
         let keyword = self.advance().span;
         if !top_level {
+            let what = if strategy { "strategy" } else { "formula" };
             self.report(
                 keyword,
-                "A formula can't be defined inside a block.",
-                Some("move the formula to the top level of the file."),
+                format!("A {what} can't be defined inside a block."),
+                Some(format!("move the {what} to the top level of the file.").as_str()),
             );
         }
         let name = self.expect_name("the formula's name")?;
@@ -804,7 +821,53 @@ impl<'a> Parser<'a> {
             params,
             body: body?,
             realtime,
+            strategy,
         })
+    }
+
+    /// `buy quantity [at price];` or `sell quantity [at price];`
+    fn order_stmt(&mut self) -> PResult<StmtKind> {
+        let side = if self.at_word("buy") {
+            Side::Buy
+        } else {
+            Side::Sell
+        };
+        self.advance();
+        let quantity = self.expr()?;
+        let price = if self.at_word("at") {
+            self.advance();
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        self.expect_semicolon();
+        Ok(StmtKind::Order {
+            side,
+            quantity,
+            price,
+        })
+    }
+
+    /// `limit position to 100;`
+    fn limit_stmt(&mut self) -> PResult<StmtKind> {
+        let help =
+            "write `limit position to 100;`, `limit order to 20;` or `limit loss to 5_000 USD;`.";
+        self.advance();
+        let what = self.expect_name("`position`, `order` or `loss`")?;
+        if !LIMITS.contains(&what.text.as_str()) {
+            self.report(
+                what.span,
+                format!(
+                    "A strategy can limit its `position`, each `order` or its `loss`, but not `{}`.",
+                    what.text
+                ),
+                Some(help),
+            );
+        }
+        self.expect_word("to", Some(help))?;
+        let value = self.expr()?;
+        self.expect_semicolon();
+        Ok(StmtKind::Limit { what, value })
     }
 
     fn answer_stmt(&mut self) -> PResult<StmtKind> {
@@ -1891,6 +1954,26 @@ impl<'a> Parser<'a> {
         if let Some(kind) = self.lookup_phrase(word)? {
             return Ok(kind);
         }
+        // `backtest crossover over bars for es starting with 100_000 USD`
+        if word == "backtest" && *self.nth_kind(1) == T::Name && self.nth_is_word(2, "over") {
+            let help =
+                "write `backtest strategy over bars for instrument starting with 100_000 USD`.";
+            self.advance();
+            let strategy = self.expect_name("the strategy's name")?;
+            self.advance();
+            let bars = self.expr()?;
+            self.expect(T::Keyword(K::For), "`for`", Some(help))?;
+            let instrument = self.expr()?;
+            self.expect_word("starting", Some(help))?;
+            self.expect_word("with", Some(help))?;
+            let cash = self.expr()?;
+            return Ok(ExprKind::Backtest {
+                strategy,
+                bars: Box::new(bars),
+                instrument: Box::new(instrument),
+                cash: Box::new(cash),
+            });
+        }
 
         // `standard deviation of sales`
         if word == "standard"
@@ -2875,6 +2958,62 @@ mod tests {
         ));
         assert!(matches!(p.statements[3].kind, StmtKind::Repeat { .. }));
         assert!(problems("repeat at most 5 times { }")[0].contains("`until`"));
+    }
+
+    #[test]
+    fn strategies() {
+        let p = ok("strategy s(bars as list of Bar, position as Position) {\n\
+                    limit position to 100;\n\
+                    buy 10;\n\
+                    sell position.quantity at 182.40 USD;\n\
+                    }\n\
+                    buy is 3;\n\
+                    limit is buy + 1;\n\
+                    strategy is 2;\n\
+                    r is backtest s over bars for es starting with 100_000 USD;");
+        let StmtKind::Formula {
+            body,
+            strategy: true,
+            realtime: false,
+            ..
+        } = &p.statements[0].kind
+        else {
+            panic!("strategy");
+        };
+        let StmtKind::Limit { what, value } = &body.statements[0].kind else {
+            panic!("limit");
+        };
+        assert_eq!(
+            (what.text.as_str(), value.to_sexpr()),
+            ("position", "100".into())
+        );
+        assert!(matches!(
+            &body.statements[1].kind,
+            StmtKind::Order {
+                side: Side::Buy,
+                price: None,
+                ..
+            }
+        ));
+        let StmtKind::Order {
+            side: Side::Sell,
+            quantity,
+            price: Some(price),
+        } = &body.statements[2].kind
+        else {
+            panic!("sell");
+        };
+        assert_eq!(quantity.to_sexpr(), "(. position quantity)");
+        assert_eq!(price.to_sexpr(), "182.40 USD");
+        assert!(matches!(p.statements[1].kind, StmtKind::Binding { .. }));
+        assert!(matches!(p.statements[2].kind, StmtKind::Binding { .. }));
+        assert!(matches!(p.statements[3].kind, StmtKind::Binding { .. }));
+        assert_eq!(
+            expr("backtest s over bars for es starting with 100_000 USD"),
+            "(backtest s bars es 100000 USD)"
+        );
+        assert!(problems("strategy s(b, p) { limit size to 5; }")[0].contains("not `size`"));
+        assert!(problems("x is backtest s over bars for es with 5;")[0].contains("`starting`"));
     }
 
     // ----- list phrases and write -----

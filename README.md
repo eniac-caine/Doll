@@ -23,14 +23,15 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.10 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.11 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
 > reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)), filtering,
-> sorting and grouping tables and writing them back to those files, `realtime`
-> formulas, parallel loops, native code for number formulas and the
-> `maths`, `stats`, `random`, `finance`, `matrix` and `signal` libraries
+> sorting and grouping tables and writing them back to those files, lookups, trading
+> strategies with risk limits and backtests, `realtime` formulas, parallel loops, native
+> code for number formulas and the `maths`, `stats`, `random`, `finance`, `matrix`,
+> `signal`, `dates` and `market` libraries
 > ([docs/library.md](docs/library.md)) all work. Features marked for later versions in the [roadmap](#roadmap) are
 > designed but not built yet.
 
@@ -85,6 +86,7 @@ Nothing else is needed: no Rust and no C compiler. The
 - [Maths](#maths)
 - [Modules and packages](#modules-and-packages)
 - [Working with tables](#working-with-tables)
+- [Trading strategies](#trading-strategies)
 - [Python and Excel](#python-and-excel)
 - [Safety model](#safety-model)
 - [Deliberately left out](#deliberately-left-out)
@@ -640,6 +642,51 @@ Its other functions are `length`, `upper`, `lower`, `trim`, `contains`, `starts_
 
 ---
 
+## Trading strategies
+
+A `strategy` sees the bars so far and the position it holds, and decides with `buy` and
+`sell`. Its risk limits sit at the top, and are checked every time it decides:
+
+```doll
+use market;
+use signal;
+
+strategy crossover(bars as list of Bar, position as Position) {
+    limit position to 300;
+    limit order to 100;
+    limit loss to 1_000 USD;
+
+    closes are each close in bars;
+    if count of closes >= 20 {
+        fast is last of (moving average of closes over 5) or stop;
+        slow is last of (moving average of closes over 20) or stop;
+        if fast > slow and position.quantity < 300 {
+            buy 100;                             // or a limit order: buy 100 at 101.25 USD;
+        }
+        if fast < slow and position.quantity > 0 {
+            sell min(position.quantity, 100);
+        }
+    }
+}
+
+bars are read from "acme_bars.csv" as Bar in USD or stop;
+acme is Instrument with symbol "ACME", tick 0.01 USD, multiplier 1, commission 0.01 USD;
+result is backtest crossover over bars for acme starting with 50_000 USD;
+show result.profit, result.growth, result.drawdown, count of result.fills;
+```
+
+A backtest never shows the strategy a bar before it has closed, and fills its orders on
+the next bar, so it can't trade on prices it couldn't have known. Live, the same
+strategy runs through `doll serve` or the Python package: given the bars and the
+position, it gives a `Decision` with the orders to send and the ones its limits refused,
+with the reason. Both use the same code and the same exact arithmetic, so they can never
+disagree. `round_to_tick`, `tick_below`, `tick_above`, `on_tick` and `ticks_between`
+keep prices on an exchange's ticks. The full example is
+[examples/backtest.doll](examples/backtest.doll); the rules are in
+[docs/types.md](docs/types.md) §25.
+
+---
+
 ## Python and Excel
 
 Doll formulas can be called from Python, and from Excel through
@@ -801,6 +848,7 @@ file is given.
 | Data | `read from … as …` `in` `sheet` `table` `query` `column` `write … to` |
 | Tables | `where` `sorted by` `descending` `then` `grouped by` `keyed by` `each … in` `first of` `last of` `it` |
 | Lookups | `lookup { … to …; }` `lookup … in` `keys of` `values of` `lookup from … to` |
+| Trading | `strategy` `buy` `sell` `at` `limit … to` `backtest … over … for … starting with` |
 | Tests, output | `test` `expect` `show` |
 
 The full specification, including every rule, example and design decision, is in
@@ -822,7 +870,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.8** ✓ | Finance dates (module `dates`): day counts, holiday calendars, business-day rules, schedules; times to the nanosecond with time zones |
 | **0.9** ✓ | Python and Excel: `doll serve`, the `doll` Python package (exact `Money`, `Percent`, `Decimal`, dates and times), Excel functions through xlwings |
 | **0.10** ✓ | Lookups (`lookup { "EUR" to 1.08; }`, `accounts keyed by id`, `lookup k in t`) and `repeat at most … times until …`, so every program still ends |
-| 0.11 | Market data, instruments and risk limits, with one codebase for backtest and live |
+| **0.11** ✓ | Trading: module `market` (bars, instruments, ticks), `strategy` with `buy`, `sell` and risk limits, and `backtest`; the same strategy runs live through `doll serve` and Python |
 | 1.0 | Stable language, full test suite, published benchmarks |
 
 Each version fills one gap and moves the minor number on; fixes go out as patches (0.7.1).

@@ -1,6 +1,6 @@
-# Doll grammar: version 0.10
+# Doll grammar: version 0.11
 
-This document defines exactly which programs version 0.10 accepts. It is the reference for
+This document defines exactly which programs version 0.11 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -47,9 +47,9 @@ subtract test     use      when     yes
 used as names everywhere else. For example, `total is 5;` is valid, and so is `total of sales`.
 
 ```
-approximate at average count decimal decimals down from half in into item keyed keys
-largest list lookup money most percent smallest text times to total until up value values
-whole with yes_no
+approximate at average backtest buy count decimal decimals down from half in into item
+keyed keys largest limit list lookup money most over percent sell smallest starting
+strategy text times to total until up value values whole with yes_no
 ```
 
 ### 2.3 Numbers
@@ -146,6 +146,8 @@ statement = use
           | formula
           | answer
           | fail
+          | order
+          | limit
           | record
           | choice
           | show
@@ -170,10 +172,13 @@ repeat_until = "repeat" "at" "most" expr "times" "until" expr block [ "otherwise
 for_each = "for" "each" NAME ( "from" expr "to" expr
                               | "in" expr [ "at" "the" "same" "time" ] ) block ;
 
-formula  = [ "realtime" ] "formula" NAME "(" [ param { "," param } ] ")" block ;
+formula  = [ "realtime" ] "formula" NAME "(" [ param { "," param } ] ")" block
+         | "strategy" NAME "(" [ param { "," param } ] ")" block ;
 param    = NAME [ "as" type [ decimals ] ] ;
 answer   = "answer" expr ";" ;
 fail     = "fail" expr ";" ;
+order    = ( "buy" | "sell" ) expr [ "at" expr ] ";" ;
+limit    = "limit" ( "position" | "order" | "loss" ) "to" expr ";" ;
 
 record   = "record" NAME "{" field { field } "}" ;
 field    = NAME "as" type [ decimals ] ";" ;
@@ -203,6 +208,9 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 - `write` starts a statement unless `is`, `are`, `starts`, `becomes`, `(`, `.` or `;`
   follows it, so `write` stays an ordinary name. Its options may come in any order, each
   at most once, and only one of `sheet` and `table`; `query` is a problem.
+- `strategy` starts a statement when a name and `(` follow it, and may only appear at
+  the top level. `buy`, `sell` and `limit` start a statement under the same rule as
+  `write`, so all four stay ordinary names elsewhere: `limit is 5;` is a value.
 - `realtime` goes only before `formula`. `at the same time` is four ordinary words after
   the list of a `for each … in`.
 - A statement whose last token is `}`, such as `a is matrix { 2, 1; 1, 3; }`, needs no `;`.
@@ -318,6 +326,7 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "lookup" "{" entry { entry } "}"
        | "lookup" sum "in" list_operand
        | ( "keys" | "values" ) "of" list_operand
+       | "backtest" NAME "over" expr "for" expr "starting" "with" expr
        | "text" "of" list_operand
        | ( "year" | "month" | "day" ) "of" primary
        | "days" "between" sum "and" sum
@@ -434,7 +443,7 @@ each field of a record item can be used by its name ([types.md](types.md) §21).
 
 ### 5.4 Reserved for later versions
 
-No forms are reserved in version 0.10.
+No forms are reserved in version 0.11.
 
 ---
 

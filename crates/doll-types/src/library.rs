@@ -176,6 +176,12 @@ fn signature(module: &str, name: &str) -> Option<Sig> {
             Res::Percent,
         ),
         ("finance", "returns") => sig(&[A::Values], Res::Percents),
+        // market
+        ("market", "round_to_tick" | "tick_below" | "tick_above") => {
+            sig(&[A::Amount, A::Amount], Res::First)
+        }
+        ("market", "on_tick") => sig(&[A::Amount, A::Amount], Res::YesNo),
+        ("market", "ticks_between") => sig(&[A::Amount, A::Amount, A::Amount], Res::Whole),
         ("finance", "drawdown") => sig(&[A::Values], Res::Percent),
         ("finance", "volatility") => sig(&[A::Percents], Res::Percent),
         ("finance", "sharpe") => sig(&[A::Percents, A::Percent], Res::Decimal),

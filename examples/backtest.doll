@@ -1,0 +1,54 @@
+// backtest.doll: a trading strategy with risk limits, tested on past prices.
+//
+// A strategy sees the bars so far and its position, and decides with `buy` and `sell`.
+// Its limits are checked every time it decides, so the backtest below and live trading
+// (through `doll serve` or the Python package) refuse exactly the same orders.
+
+use market;
+use signal;
+use date_in from dates;
+
+strategy crossover(bars as list of Bar, position as Position) {
+    limit position to 300;
+    limit order to 100;
+    limit loss to 1_000 USD;
+
+    closes are each close in bars;
+    if count of closes >= 20 {
+        fast is last of (moving average of closes over 5) or stop;
+        slow is last of (moving average of closes over 20) or stop;
+        if fast > slow and position.quantity < 300 {
+            buy 100;
+        }
+        if fast < slow and position.quantity > 0 {
+            sell min(position.quantity, 100);
+        }
+    }
+}
+
+bars are read from "data/acme_bars.csv" as Bar in USD or stop;
+acme is Instrument with symbol "ACME", tick 0.01 USD, multiplier 1, commission 0.01 USD;
+
+// Orders fill at the next bar's open; the strategy never sees a bar before it closes.
+result is backtest crossover over bars for acme starting with 50_000 USD;
+
+show "Bars:", count of bars;
+for each fill in result.fills {
+    show date_in(fill.time, "America/New_York"), fill.side, fill.quantity, fill.price;
+}
+show "Profit:", result.profit;
+show "Growth:", round result.growth to 2 decimals;
+show "Largest drawdown:", round result.drawdown to 2 decimals;
+show "Refused orders:", result.refused;
+
+// Live: the same strategy, given the bars so far and the position held now.
+now is Position with quantity 100, average_price 123.25 USD, profit -1_250 USD;
+decision is crossover(bars, now);
+show "Orders now:", count of decision.orders;
+for each refusal in decision.refused {
+    show refusal.reason;
+}
+
+// Prices on an exchange move in ticks.
+show round_to_tick(101.237 USD, acme.tick), tick_above(101.231 USD, acme.tick);
+show ticks_between(101.20 USD, 101.35 USD, acme.tick), "ticks";

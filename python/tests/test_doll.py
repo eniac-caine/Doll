@@ -193,5 +193,53 @@ class ExcelTests(unittest.TestCase):
                 del sys.modules["xlwings"]
 
 
+STRATEGY = """
+use market;
+
+strategy follow(bars as list of Bar, position as Position) {
+    limit position to 10;
+    limit loss to 50 USD;
+    latest is last of bars or stop;
+    if latest.close > latest.open {
+        buy 6;
+    }
+}
+"""
+
+
+class StrategyTests(unittest.TestCase):
+    def test_a_strategy_decides_live_with_its_limits(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "follow.doll")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(STRATEGY)
+            utc = dt.timezone.utc
+            bars = [
+                {
+                    "time": dt.datetime(2026, 1, 5, 21, tzinfo=utc),
+                    "open": Money("100", "USD"),
+                    "high": Money("102", "USD"),
+                    "low": Money("99", "USD"),
+                    "close": Money("101.25", "USD"),
+                    "volume": 12000,
+                }
+            ]
+
+            def position(quantity, profit):
+                return {
+                    "quantity": quantity,
+                    "average_price": Money("100", "USD"),
+                    "profit": Money(profit, "USD"),
+                }
+
+            with Doll(path) as doll:
+                d = doll.follow(bars, position(0, "0"))
+                self.assertEqual(d["orders"], [{"side": "buying", "quantity": 6, "price": None}])
+                self.assertEqual(d["refused"], [])
+                d = doll.follow(bars, position(2, "-75"))
+                self.assertEqual(d["orders"], [])
+                self.assertIn("beyond the loss limit of 50.00 USD", d["refused"][0]["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

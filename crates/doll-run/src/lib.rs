@@ -14,6 +14,7 @@ pub mod dates;
 pub mod decimal;
 pub mod hp;
 mod lookups;
+mod market;
 mod matrix;
 pub mod num;
 mod parallel;
@@ -147,16 +148,22 @@ impl<'p, 'o> Interp<'p, 'o> {
             effects: Vec::new(),
             in_worker: false,
             native,
+            strategy: None,
         };
         for stmt in &program.statements {
             match &stmt.kind {
                 StmtKind::Formula {
-                    name, params, body, ..
+                    name,
+                    params,
+                    body,
+                    strategy,
+                    ..
                 } => {
-                    interp
-                        .formulas
-                        .entry(name.text.as_str())
-                        .or_insert((params.as_slice(), body));
+                    interp.formulas.entry(name.text.as_str()).or_insert((
+                        params.as_slice(),
+                        body,
+                        *strategy,
+                    ));
                 }
                 StmtKind::Record { name, fields } => {
                     interp
@@ -193,8 +200,11 @@ struct Slot {
     decimals: Option<u32>,
 }
 
+/// A formula's inputs and body, and whether it is a strategy.
+type Callable<'p> = (&'p [Param], &'p Block, bool);
+
 struct Interp<'p, 'o> {
-    formulas: HashMap<&'p str, (&'p [Param], &'p Block)>,
+    formulas: HashMap<&'p str, Callable<'p>>,
     records: HashMap<&'p str, &'p [Field]>,
     options: HashSet<&'p str>,
     /// Each choice and its options, for reading options from data.
@@ -219,6 +229,8 @@ struct Interp<'p, 'o> {
     in_worker: bool,
     /// Formulas compiled to machine code.
     native: Option<Arc<doll_native::Native>>,
+    /// While a strategy decides: its orders and limits so far.
+    strategy: Option<market::Run>,
 }
 
 fn problem(message: impl Into<String>, span: Span) -> Diagnostic {
@@ -685,6 +697,22 @@ impl<'p> Interp<'p, '_> {
             StmtKind::Use(_) | StmtKind::Test { .. } => {}
             StmtKind::Expect(condition) => self.expect(condition)?,
             StmtKind::Answer(value) => return Ok(Flow::Answer(self.expr(value)?)),
+            StmtKind::Order {
+                side,
+                quantity,
+                price,
+            } => {
+                let q = self.expr(quantity)?;
+                let p = match price {
+                    Some(p) => Some(self.expr(p)?),
+                    None => None,
+                };
+                self.place(*side, q, p, stmt.span)?;
+            }
+            StmtKind::Limit { what, value } => {
+                let v = self.expr(value)?;
+                self.set_limit(&what.text, v, value.span)?;
+            }
             StmtKind::Fail(reason) => {
                 return match self.expr(reason)? {
                     Value::Text(t) => Ok(Flow::Fail(t)),
@@ -933,6 +961,17 @@ impl<'p> Interp<'p, '_> {
             },
             ExprKind::Lookup(_) | ExprKind::LookupKey { .. } | ExprKind::LookupPart { .. } => {
                 self.lookup_expr(e)?
+            }
+            ExprKind::Backtest {
+                strategy,
+                bars,
+                instrument,
+                cash,
+            } => {
+                let b = self.expr(bars)?;
+                let i = self.expr(instrument)?;
+                let c = self.expr(cash)?;
+                self.backtest(&strategy.text, b, i, c, span)?
             }
             ExprKind::TextOf(inner) => match self.expr(inner)? {
                 Value::Jet(j) => Value::Text(Arc::from(j.value.to_string())),
@@ -1283,7 +1322,7 @@ impl<'p> Interp<'p, '_> {
             };
             return result.map(Value::Whole).ok_or_else(|| whole_overflow(span));
         }
-        let (params, body) = *self.formulas.get(name).ok_or_else(|| internal(span))?;
+        let (params, body, strategy) = *self.formulas.get(name).ok_or_else(|| internal(span))?;
         if let Some(v) = self.call_native(name, params, &args) {
             return Ok(v);
         }
@@ -1301,6 +1340,14 @@ impl<'p> Interp<'p, '_> {
                 None => (v, None),
             };
             scope.insert(param.name.text.as_str(), Slot { value: v, decimals });
+        }
+        if strategy {
+            let position = params
+                .get(1)
+                .and_then(|p| scope.get(p.name.text.as_str()))
+                .map(|s| s.value.clone())
+                .ok_or_else(|| internal(span))?;
+            return self.run_strategy(body, scope, &position, span);
         }
         let saved = std::mem::replace(&mut self.scopes, vec![scope]);
         let saved_capture = self.capture.take();

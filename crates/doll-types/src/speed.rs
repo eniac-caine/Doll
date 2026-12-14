@@ -233,6 +233,7 @@ impl<'p> Checker<'p> {
             ExprKind::NewRandom(_) => Some(phrase("random with seed")),
             ExprKind::NextRandom { .. } => Some(phrase("next … from")),
             ExprKind::Read(_) => Some(phrase("read from")),
+            ExprKind::Backtest { .. } => Some(phrase("backtest")),
             ExprKind::TextOf(_) => Some(phrase("text of")),
             ExprKind::Split { .. } => Some(phrase("split")),
             ExprKind::MatrixOp { op, .. } => Some(phrase(op.word())),

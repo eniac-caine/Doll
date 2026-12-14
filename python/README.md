@@ -19,7 +19,7 @@ The package runs the `doll` command, so install Doll first (one line, see the
 the Doll release, until it is on PyPI:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.10.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.11.0-py3-none-any.whl
 ```
 
 The import name is `doll`. It has no dependencies and works on Python 3.9 or newer.

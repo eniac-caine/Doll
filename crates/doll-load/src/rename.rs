@@ -553,8 +553,15 @@ impl Ctx<'_, '_> {
                 self.block(body);
             }
             StmtKind::Formula {
-                name, params, body, ..
+                name,
+                params,
+                body,
+                strategy,
+                ..
             } => {
+                if *strategy {
+                    self.needs_module("market", "`strategy`", name.span);
+                }
                 self.rename_def(name);
                 let saved = self.in_formula;
                 self.in_formula = true;
@@ -580,6 +587,15 @@ impl Ctx<'_, '_> {
                 }
             }
             StmtKind::Answer(e) | StmtKind::Fail(e) | StmtKind::Expect(e) => self.expr(e),
+            StmtKind::Order {
+                quantity, price, ..
+            } => {
+                self.expr(quantity);
+                if let Some(p) = price {
+                    self.expr(p);
+                }
+            }
+            StmtKind::Limit { value, .. } => self.expr(value),
             StmtKind::Show(values) => {
                 for v in values {
                     self.expr(v);
@@ -842,6 +858,20 @@ impl Ctx<'_, '_> {
                 self.expr(table);
             }
             ExprKind::LookupPart { table, .. } => self.expr(table),
+            ExprKind::Backtest {
+                strategy,
+                bars,
+                instrument,
+                cash,
+            } => {
+                self.needs_module("market", "`backtest`", span);
+                if let Some(r) = self.lookup(&strategy.text, &[Kind::Formula]) {
+                    strategy.text = r;
+                }
+                self.expr(bars);
+                self.expr(instrument);
+                self.expr(cash);
+            }
             ExprKind::Each { value, list } => {
                 self.expr(list);
                 self.expr(value);

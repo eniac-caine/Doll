@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.8)
+# Doll type and run-time rules (version 0.11)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -503,8 +503,9 @@ Values in one `show` are separated by a space, and each `show` ends the line.
 fraction where a whole number is needed (`2.5 as whole`, `repeat 2.5 times`), a result too
 large to hold, an amount too large to keep every cent, `split` of an amount with a fraction
 smaller than its currency's unit, `or stop` on a missing value or a failed formula, two
-items with one key in `keyed by`, and a `repeat at most … until` that reaches its limit
-without an `otherwise`.
+items with one key in `keyed by`, a `repeat at most … until` that reaches its limit
+without an `otherwise`, a strategy `limit` of zero or less, and a backtest whose bars
+aren't in time order.
 
 ## 24. Lookups and `repeat at most … until` (0.10)
 
@@ -546,3 +547,63 @@ without an `otherwise`.
   would be the same on every pass, which is a problem. A condition that reads no named
   value is a problem too.
 - `answer` and `fail` inside end the formula, as in other loops.
+
+## 25. Strategies, risk limits and backtests (0.11)
+
+These need `use market;`, which brings the records `Bar`, `Instrument`, `Position`,
+`Order`, `Refusal`, `Decision`, `Fill` and `Backtest`, and the choice `Side` (`buying`,
+`selling`). Their fields are in [library.md](library.md).
+
+**`strategy name(bars as list of Bar, position as Position) { … }`** is a formula that
+decides instead of answering. Its inputs are always the bars so far (oldest first) and
+the position held now; it may name them as it likes.
+
+- Inside, `buy q;` and `sell q;` place an order at the market, and `buy q at p;` and
+  `sell q at p;` a limit order. `q` is a whole number and `p` is money. Orders come out
+  in the order they are placed.
+- `limit position to n;`, `limit order to n;` and `limit loss to m;` go at the very top,
+  each at most once, written out (`100`, `5_000 USD`), never inside a block.
+- Everything else follows the rules of formulas (§8): a strategy uses only its inputs
+  and what it names, can't `show`, and gives the same decision for the same inputs.
+  `answer` and `fail` are problems in a strategy; when there is nothing to do, it simply
+  doesn't buy or sell. `buy`, `sell` and `limit` are problems outside one, and inside a
+  loop that runs `at the same time`.
+- Calling it, `s(bars, position)`, gives a `Decision`: the `orders` that pass its limits
+  and the `refused` ones, each `Refusal` with the `order` and its `reason`.
+
+**Limits** are checked each time the strategy decides, order by order, starting from
+`position.quantity` and counting each order that passed:
+
+| Limit | An order is refused when |
+|---|---|
+| any | its quantity is zero or less |
+| `order` | its quantity is above the limit |
+| `position` | the position after it would be beyond the limit either way, unless it makes the position smaller |
+| `loss` | `position.profit` is a loss at or beyond the limit, unless it makes the position smaller |
+
+An order makes the position smaller when it brings it closer to zero without turning
+it around: selling 4 of 5 does, selling 8 of 5 doesn't. A refused order doesn't count
+toward the next one. The checks are the same wherever the strategy runs, so a backtest
+and live trading (through `doll serve` or the Python package) refuse the same orders.
+
+**`backtest s over bars for instrument starting with cash`** gives a `Backtest`. `bars`
+is a `list of Bar`, `instrument` an `Instrument`, `cash` money; all three in one currency.
+
+- The bars must be in time order. For each bar but the last, the strategy decides with
+  the bars up to and including it, and its orders fill on the **next** bar: a market
+  order at the open; a limit buy if the low reaches its price, at the open or the limit,
+  whichever is lower; a limit sell if the high reaches it, at the open or the limit,
+  whichever is higher. An order that doesn't fill on that bar is cancelled. So a
+  strategy never sees a bar before it has closed.
+- A limit price that isn't a whole number of the instrument's `tick` doesn't fill, and
+  is counted with the refused orders.
+- Each fill moves `quantity × price × multiplier` of cash and pays `commission` per unit.
+  `average_price` is the average price of what is held; it resets when the position is
+  closed or turned around.
+- The strategy is given its `Position` at the bar's close, with `profit` the gain or loss
+  since the start, counting what is held at the close.
+- `equity` holds the cash plus the value of the position at each close; `finish` is the
+  last of them. `growth` is `profit / start`, and `drawdown` the largest fall from a
+  peak of equity, as a percentage of the peak. `refused` counts the orders refused by
+  limits and the limit orders off the tick.
+- Everything is exact: a backtest gives the same result on every machine.
