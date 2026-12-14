@@ -51,6 +51,20 @@ const PHRASES: &[(&str, &str)] = &[
         "grouped",
         "splits a list into groups: `sales grouped by region`",
     ),
+    (
+        "keyed",
+        "makes a lookup from a list: `accounts keyed by id`",
+    ),
+    (
+        "lookup",
+        "values found by their keys: `lookup { \"EUR\" to 1.08; }`, `lookup \"EUR\" in rates`",
+    ),
+    ("keys", "the keys of a lookup: `keys of rates`"),
+    ("values", "the values of a lookup: `values of rates`"),
+    (
+        "until",
+        "a loop with a limit: `repeat at most 100 times until change < 0.001 { … }`",
+    ),
     ("descending", "largest first, after `sorted by`"),
     ("then", "a second sort key: `sorted by region then amount`"),
     ("first", "the first item, or missing: `first of sales`"),

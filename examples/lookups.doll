@@ -1,0 +1,44 @@
+// lookups.doll: finding values by key, and a loop that runs until an answer is close enough.
+
+choice Region is europe, americas, asia;
+
+record Account {
+    id as text;
+    owner as text;
+    balance as money with 2 decimals;
+    region as Region;
+}
+
+accounts are
+    (Account with id "A-1", owner "Ana", balance 1200 USD, region europe),
+    (Account with id "B-7", owner "Ben", balance 350.50 USD, region americas),
+    (Account with id "C-3", owner "Chen", balance 8000 USD, region asia);
+
+// Each account under its id: finding one takes the same time however many there are.
+by_id is accounts keyed by id;
+show "B-7 belongs to", (lookup "B-7" in by_id or stop).owner;    // Ben
+show "Z-9 is missing:", lookup "Z-9" in by_id is missing;        // yes
+
+// A lookup written out: a fee for each region.
+fees is lookup { europe to 0.5%; americas to 0.75%; asia to 1%; };
+for each a in accounts {
+    fee is round a.balance * (lookup a.region in fees or else 2%) to 2 decimals;
+    show a.id, fee;
+}
+show count of fees, "regions:", keys of fees;
+
+// The yearly rate at which 1000 USD paid now grows to 1500 USD in 7 years: halve the
+// interval until it is narrow enough, but never more than 100 times.
+low starts at 0%;
+high starts at 100%;
+repeat at most 100 times until high - low < 0.0001% {
+    mid is (low + high) / 2;
+    if 1000 USD * (1 + mid) ^ 7 < 1500 USD {
+        low becomes mid;
+    } otherwise {
+        high becomes mid;
+    }
+} otherwise {
+    show "No rate found";
+}
+show "Rate:", round low to 2 decimals;                           // 5.96%

@@ -494,6 +494,7 @@ fraction must be rounded first.
 | list | Items separated by commas |
 | record | `Account with id "SB-1001", balance 10000.00 USD` |
 | choice | The option's name: `active` |
+| lookup | `lookup { "EUR" to 1.08; "GBP" to 1.27; }` |
 | missing | `missing` |
 
 Values in one `show` are separated by a space, and each `show` ends the line.
@@ -501,4 +502,47 @@ Values in one `show` are separated by a space, and each `show` ends the line.
 **Problems that stop a program**: dividing by zero, a list position outside the list, a
 fraction where a whole number is needed (`2.5 as whole`, `repeat 2.5 times`), a result too
 large to hold, an amount too large to keep every cent, `split` of an amount with a fraction
-smaller than its currency's unit, and `or stop` on a missing value or a failed formula.
+smaller than its currency's unit, `or stop` on a missing value or a failed formula, two
+items with one key in `keyed by`, and a `repeat at most … until` that reaches its limit
+without an `otherwise`.
+
+## 24. Lookups and `repeat at most … until` (0.10)
+
+**Lookups** find values by their keys. `lookup from K to V` is their kind; `K` must be
+`whole`, `decimal`, `text`, `date`, `time` or a choice, and `V` can be any kind.
+
+| Phrase | Kind | Notes |
+|---|---|---|
+| `lookup { k to v; … }` | `lookup from K to V` | at least one entry; every key one kind, every value one kind; the same key written twice is a problem |
+| `L keyed by k` | `lookup from K to T` | `L` a `list of T`; each item under its key, in list order. Inside, names work as in `where` (§21) |
+| `lookup k in t` | `V or missing` | missing when `t` has no key `k`; `k` must suit the keys |
+| `keys of t`, `values of t` | `list of K`, `list of V` | in the order the entries were given |
+| `count of t` | `whole` | the number of keys |
+
+- Keys are equal when their values are: `1.5` and `1.50` are one key, as in `grouped by`.
+- Two items of a list with the same key stop the program, with the key; to collect
+  items that share a key, use `grouped by`.
+- A lookup can't be compared with `==`, gone through with `for each … in` (go through
+  its `keys of` or `values of`), or used by aggregates other than `count of` (write
+  `total of values of t`).
+- A formula input can be a lookup (`fees as lookup from text to percent`); money values
+  take their currency from the lookup given, as lists do. `doll serve` takes a lookup as
+  a JSON object from text keys to values, or a list of `[key, value]` pairs, and answers
+  `{"lookup": [[key, value], …]}`; the Python package uses a `dict`.
+- `show` writes `lookup { "EUR" to 1.08; "GBP" to 1.27; }`.
+- A `realtime` formula can read a lookup with `lookup … in`, but can't make one.
+
+**`repeat at most N times until c { … } [otherwise { … }]`** runs its body until `c` is
+`yes`, but never more than `N` times, so every program still ends.
+
+- `N` is a whole number of zero or more, worked out once. `c` is yes/no and can't be
+  missing.
+- `c` is checked before every pass, and once more after the last: if it is already
+  `yes`, the body never runs.
+- If the body has run `N` times and `c` is still `no`, the `otherwise` block runs. With
+  no `otherwise`, the program stops: the loop didn't reach its condition.
+- Something inside the body must change a value that `c` reads (with `becomes`, `add`,
+  `subtract`, or by taking a random number from a generator); otherwise the condition
+  would be the same on every pass, which is a problem. A condition that reads no named
+  value is a problem too.
+- `answer` and `fail` inside end the formula, as in other loops.

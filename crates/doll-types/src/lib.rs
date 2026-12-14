@@ -7,6 +7,7 @@
 
 mod data;
 mod library;
+mod lookups;
 mod maths;
 mod speed;
 mod tables;
@@ -86,6 +87,8 @@ pub fn check_with_facts(
         scopes: vec![HashMap::new()],
         formula: None,
         parallel: None,
+        reading: None,
+        watches: Vec::new(),
         stack: Vec::new(),
         cache: HashMap::new(),
         cycles: HashSet::new(),
@@ -293,6 +296,10 @@ struct Checker<'p> {
     formula: Option<FormulaCtx>,
     /// While checking the body of `for each … at the same time`.
     parallel: Option<speed::Parallel>,
+    /// While checking the condition of `repeat … until`: the names it reads.
+    reading: Option<Vec<String>>,
+    /// The `repeat … until` loops whose bodies are being checked, innermost last.
+    watches: Vec<lookups::Watch>,
     /// Formulas being worked out, innermost last; used to find formulas that use themselves.
     stack: Vec<String>,
     /// The answer of each formula for each combination of input kinds.
@@ -567,6 +574,12 @@ impl<'p> Checker<'p> {
             TypeKind::Matrix(inner) => Ty::Matrix(Box::new(self.resolve(inner, currency))),
             TypeKind::Random => Ty::Random,
             TypeKind::List(inner) => Ty::List(Box::new(self.resolve(inner, currency))),
+            TypeKind::Lookup(key, value) => {
+                let k = self.resolve(key, currency);
+                self.keyable(&k, key.span, "A lookup");
+                let v = self.resolve(value, currency);
+                Ty::Lookup(Box::new(k), Box::new(v))
+            }
             TypeKind::Maybe(inner) => match self.resolve(inner, currency) {
                 Ty::Maybe(t) => Ty::Maybe(t),
                 t => Ty::Maybe(Box::new(t)),
@@ -747,6 +760,7 @@ impl<'p> Checker<'p> {
 
     /// A name that may change, or a report of why it can't.
     fn changeable(&mut self, name: &Name, adding: bool) -> Option<Binding> {
+        self.note_loop_change(&name.text);
         if !self.parallel_change(name, adding) {
             return None;
         }
@@ -990,6 +1004,12 @@ impl<'p> Checker<'p> {
                 self.expect_count(&v, count.span, "The number of repeats");
                 self.block(body, Vec::new());
             }
+            StmtKind::RepeatUntil {
+                limit,
+                condition,
+                body,
+                otherwise,
+            } => self.repeat_until(limit, condition, body, otherwise.as_ref()),
             StmtKind::ForRange {
                 var,
                 from,
@@ -1015,6 +1035,14 @@ impl<'p> Checker<'p> {
                 let elem = match v.ty {
                     Ty::List(t) => *t,
                     Ty::Unknown => Ty::Unknown,
+                    Ty::Lookup(..) => {
+                        self.problem_help(
+                            "`for each … in` goes through a list, but this is a lookup.",
+                            list.span,
+                            "go through its `keys of …` or its `values of …`",
+                        );
+                        Ty::Unknown
+                    }
                     other => {
                         self.problem_help(
                             format!(
@@ -1684,6 +1712,7 @@ impl<'p> Checker<'p> {
                     }
                     self.fact(e.span, b.ty.describe(), Some(b.span));
                     self.note_read(n, e.span);
+                    self.note_condition_read(n);
                     Val::exact(b.ty, b.places)
                 }
                 None => match self.options.get(n).cloned() {
@@ -2004,7 +2033,11 @@ impl<'p> Checker<'p> {
             ExprKind::Where { .. }
             | ExprKind::Sorted { .. }
             | ExprKind::Grouped { .. }
+            | ExprKind::Keyed { .. }
             | ExprKind::Each { .. } => self.list_phrase(e),
+            ExprKind::Lookup(_) | ExprKind::LookupKey { .. } | ExprKind::LookupPart { .. } => {
+                self.lookup_expr(e)
+            }
             ExprKind::Date { .. } => Val::of(Ty::Date),
             ExprKind::DateShift {
                 amount, unit, date, ..
@@ -2123,6 +2156,8 @@ impl<'p> Checker<'p> {
             }
             ExprKind::NextRandom { generator, .. } => {
                 self.parallel_random(generator);
+                self.note_condition_read(&generator.text);
+                self.note_loop_change(&generator.text);
                 match self.lookup(&generator.text) {
                     Some(b) if matches!(b.ty, Ty::Random | Ty::Unknown) => {
                         if b.kind != NameKind::Changing {
@@ -2429,6 +2464,15 @@ impl<'p> Checker<'p> {
         let elem = match list.ty {
             Ty::List(t) => *t,
             Ty::Unknown => return Val::unknown(),
+            Ty::Lookup(..) if kind == Aggregate::Count => return Val::exact(Ty::Whole, Some(0)),
+            Ty::Lookup(..) => {
+                self.problem_help(
+                    format!("`{word} of` needs a list, but this is a lookup."),
+                    span,
+                    format!("write `{word} of values of …` for its values"),
+                );
+                return Val::unknown();
+            }
             other => {
                 self.problem(
                     format!(
@@ -2946,6 +2990,13 @@ impl<'p> Checker<'p> {
                     );
                 }
             }
+            (Ty::Lookup(..), _) | (_, Ty::Lookup(..)) => {
+                self.problem_help(
+                    "Lookups can't be compared directly.",
+                    span,
+                    "compare the values of a key, such as `lookup \"EUR\" in a == lookup \"EUR\" in b`",
+                );
+            }
             (Ty::List(_), _) | (_, Ty::List(_)) => {
                 self.problem_help(
                     "Lists can't be compared directly.",
@@ -3054,6 +3105,9 @@ fn accepts(expected: &Ty, v: &Val) -> bool {
         (Ty::Whole, Ty::Decimal) => v.lit == Lit::Int,
         (Ty::Approximate, Ty::Decimal | Ty::Whole) => v.lit != Lit::No,
         (Ty::List(a), Ty::List(b)) => accepts(a, &Val::of((**b).clone())),
+        (Ty::Lookup(ak, av), Ty::Lookup(bk, bv)) => {
+            accepts(ak, &Val::of((**bk).clone())) && accepts(av, &Val::of((**bv).clone()))
+        }
         (Ty::Maybe(a), Ty::Maybe(b)) => accepts(
             a,
             &Val {

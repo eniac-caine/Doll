@@ -1,6 +1,6 @@
-# Doll grammar: version 0.8
+# Doll grammar: version 0.10
 
-This document defines exactly which programs version 0.6 accepts. It is the reference for
+This document defines exactly which programs version 0.10 accepts. It is the reference for
 the lexer and parser. The meaning of each construct is in [DESIGN.md](DESIGN.md).
 
 Notation: `"is"` is a literal word or symbol, `NAME` is a token kind, `[ x ]` means
@@ -47,8 +47,9 @@ subtract test     use      when     yes
 used as names everywhere else. For example, `total is 5;` is valid, and so is `total of sales`.
 
 ```
-approximate at average count decimal decimals down from half in into item
-largest list money percent smallest text times to total up value whole with yes_no
+approximate at average count decimal decimals down from half in into item keyed keys
+largest list lookup money most percent smallest text times to total until up value values
+whole with yes_no
 ```
 
 ### 2.3 Numbers
@@ -140,6 +141,7 @@ statement = use
           | if
           | check
           | repeat
+          | repeat_until
           | for_each
           | formula
           | answer
@@ -164,6 +166,7 @@ when     = "when" pattern { "," pattern } block ;
 pattern  = expr [ "to" expr ] ;
 
 repeat   = "repeat" expr "times" block ;
+repeat_until = "repeat" "at" "most" expr "times" "until" expr block [ "otherwise" block ] ;
 for_each = "for" "each" NAME ( "from" expr "to" expr
                               | "in" expr [ "at" "the" "same" "time" ] ) block ;
 
@@ -216,6 +219,7 @@ base_type = "decimal" | "whole" | "approximate" | "money" | "percent" | "text" |
           | "date" | "time" | "random"
           | "matrix" [ "of" base_type ]
           | "list" "of" base_type
+          | "lookup" "from" base_type "to" base_type
           | NAME [ "." NAME ] ;
 ```
 
@@ -263,7 +267,8 @@ postfix    = primary { "as" type | "." NAME | list_phrase } ;
 
 list_phrase = "where" expr
             | "sorted" ( "by" sort_key { "then" sort_key } | [ direction ] )
-            | "grouped" "by" expr ;
+            | "grouped" "by" expr
+            | "keyed" "by" expr ;
 sort_key    = expr [ direction ] ;
 direction   = "descending" | "ascending" ;
 list_operand = primary { "." NAME | list_phrase } ;
@@ -310,6 +315,9 @@ phrase = "round" [ mode ] sum "to" NUMBER "decimals"
        | "item" sum "of" list_operand
        | aggregate "of" ( list_operand | expr "in" list_operand )
        | "value" "of" primary
+       | "lookup" "{" entry { entry } "}"
+       | "lookup" sum "in" list_operand
+       | ( "keys" | "values" ) "of" list_operand
        | "text" "of" list_operand
        | ( "year" | "month" | "day" ) "of" primary
        | "days" "between" sum "and" sum
@@ -352,6 +360,15 @@ read_option = "in" CURRENCY
             | "column" TEXT ;
 ```
 
+```
+entry = expr "to" expr ";" ;
+```
+
+- `lookup` starts a phrase only when `{` or a value follows it, and not `(`, `-` or a
+  word that can follow a value (such as `in`, `to` or `where`), so a value named
+  `lookup` still works: `lookup + 1`. Likewise `keys` and `values` start a phrase only
+  before `of`, and `repeat at most` needs both words, so `repeat at times` still repeats
+  a value named `at`.
 - `read from` starts the phrase only when `from` follows `read`, so `read` stays an
   ordinary name. The options may come in any order; each at most once, and only one of
   `sheet`, `table` and `query`. Its meaning is in [packages.md](packages.md) §2.
@@ -417,7 +434,7 @@ each field of a record item can be used by its name ([types.md](types.md) §21).
 
 ### 5.4 Reserved for later versions
 
-No forms are reserved in version 0.8.
+No forms are reserved in version 0.10.
 
 ---
 

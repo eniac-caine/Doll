@@ -63,6 +63,16 @@ pub enum StmtKind {
     },
     /// `repeat count times { }`
     Repeat { count: Expr, body: Block },
+    /// `repeat at most limit times until condition { } [otherwise { }]`: the body runs
+    /// until the condition is `yes`, checked before each pass, but never more than
+    /// `limit` times. If the limit is reached first, `otherwise` runs, or the program
+    /// stops.
+    RepeatUntil {
+        limit: Expr,
+        condition: Expr,
+        body: Block,
+        otherwise: Option<Block>,
+    },
     /// `for each var from a to b { }`
     ForRange {
         var: Name,
@@ -204,6 +214,8 @@ pub enum TypeKind {
     Named(String),
     /// `kind or missing`
     Maybe(Box<Type>),
+    /// `lookup from text to money`: values found by their keys.
+    Lookup(Box<Type>, Box<Type>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,6 +430,30 @@ pub enum ExprKind {
         value: Box<Expr>,
         list: Box<Expr>,
     },
+    /// `lookup { "EUR" to 1.08; "GBP" to 1.27; }`: keys and their values.
+    Lookup(Vec<(Expr, Expr)>),
+    /// `accounts keyed by id`: a lookup from each item's key to the item.
+    Keyed {
+        list: Box<Expr>,
+        key: Box<Expr>,
+    },
+    /// `lookup key in table`: the value for a key, or missing.
+    LookupKey {
+        key: Box<Expr>,
+        table: Box<Expr>,
+    },
+    /// `keys of table`, `values of table`
+    LookupPart {
+        part: LookupPart,
+        table: Box<Expr>,
+    },
+}
+
+/// `keys of` or `values of` a lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupPart {
+    Keys,
+    Values,
 }
 
 impl ExprKind {
@@ -430,6 +466,7 @@ impl ExprKind {
                 Some((list, keys.iter().filter_map(|k| k.key.as_deref()).collect()))
             }
             ExprKind::Grouped { list, key } => Some((list, vec![key])),
+            ExprKind::Keyed { list, key } => Some((list, vec![key])),
             ExprKind::Each { value, list } => Some((list, vec![value])),
             _ => None,
         }
@@ -811,6 +848,7 @@ impl Type {
             TypeKind::Random => "random".into(),
             TypeKind::Named(n) => crate::display_name(n),
             TypeKind::Maybe(inner) => format!("{} or missing", inner.to_text()),
+            TypeKind::Lookup(k, v) => format!("lookup from {} to {}", k.to_text(), v.to_text()),
         }
     }
 }
@@ -1087,6 +1125,28 @@ impl Expr {
             ExprKind::Grouped { list, key } => {
                 format!("(grouped {} {})", list.to_sexpr(), key.to_sexpr())
             }
+            ExprKind::Keyed { list, key } => {
+                format!("(keyed {} {})", list.to_sexpr(), key.to_sexpr())
+            }
+            ExprKind::Lookup(entries) => {
+                let mut s = "(lookup".to_string();
+                for (k, v) in entries {
+                    let _ = write!(s, " ({} {})", k.to_sexpr(), v.to_sexpr());
+                }
+                s.push(')');
+                s
+            }
+            ExprKind::LookupKey { key, table } => {
+                format!("(lookup-key {} {})", key.to_sexpr(), table.to_sexpr())
+            }
+            ExprKind::LookupPart { part, table } => format!(
+                "({} {})",
+                match part {
+                    LookupPart::Keys => "keys",
+                    LookupPart::Values => "values",
+                },
+                table.to_sexpr()
+            ),
             ExprKind::Each { value, list } => {
                 format!("(each {} {})", value.to_sexpr(), list.to_sexpr())
             }

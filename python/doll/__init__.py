@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
 __all__ = ["Doll", "DollError", "Money", "Percent", "find_doll", "PROTOCOL"]
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 #: The version of the `doll serve` protocol this package speaks.
 PROTOCOL = 1
@@ -114,10 +114,20 @@ def _encode(v: Any) -> Any:
     if isinstance(v, _dt.date):
         return {"date": v.isoformat()}
     if isinstance(v, dict):
-        return {str(k): _encode(x) for k, x in v.items()}
+        # A record's fields, or a lookup's keys: the kind Doll expects says which.
+        return {_key(k): _encode(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [_encode(x) for x in v]
     raise TypeError(f"Doll can't take {type(v).__name__} values such as {v!r}")
+
+
+def _key(k: Any) -> str:
+    """A dict key as JSON object keys must be: text."""
+    if isinstance(k, (_dt.date, _dt.datetime)):
+        return _encode(k)["time" if isinstance(k, _dt.datetime) else "date"]
+    if isinstance(k, Decimal):
+        return _plain(k)
+    return str(k)
 
 
 def _time(text: str) -> Any:
@@ -155,6 +165,8 @@ def _decode(j: Any) -> Any:
         return j["choice"]
     if "list" in j:
         return [_decode(x) for x in j["list"]]
+    if "lookup" in j:
+        return {_decode(k): _decode(v) for k, v in j["lookup"]}
     if "record" in j:
         return {k: _decode(x) for k, x in j["fields"].items()}
     if "matrix" in j:

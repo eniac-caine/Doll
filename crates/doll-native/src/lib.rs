@@ -239,6 +239,19 @@ fn calls_in_stmt(s: &Stmt, out: &mut Vec<String>) {
             calls_in_expr(count, out);
             calls_in_block(body, out);
         }
+        StmtKind::RepeatUntil {
+            limit,
+            condition,
+            body,
+            otherwise,
+        } => {
+            calls_in_expr(limit, out);
+            calls_in_expr(condition, out);
+            calls_in_block(body, out);
+            if let Some(b) = otherwise {
+                calls_in_block(b, out);
+            }
+        }
         StmtKind::ForRange { from, to, body, .. } => {
             calls_in_expr(from, out);
             calls_in_expr(to, out);

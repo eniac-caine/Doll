@@ -235,7 +235,7 @@ write north to "north.xlsx" sheet "North";
 Every formula whose inputs declare their kinds can be called from Python:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.9.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.10.0-py3-none-any.whl
 ```
 
 ```python

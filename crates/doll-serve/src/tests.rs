@@ -119,6 +119,36 @@ fn records_lists_and_choices() {
 }
 
 #[test]
+fn lookups_in_and_out() {
+    let src = "formula fee(region as text, fees as lookup from text to percent) {\n    answer lookup region in fees or else 1%;\n}\nformula days(year as whole) {\n    answer lookup { 2026-12-25 to \"Christmas\"; };\n}\n";
+    let out = session(
+        src,
+        &[
+            json!({ "id": 1, "call": "fee", "args": ["EU", { "EU": "2%", "US": "3%" }] }),
+            json!({ "id": 2, "call": "fee", "args": ["US", [["US", "3%"]]] }),
+            json!({ "id": 3, "call": "fee", "args": ["XX", { "lookup": [["EU", "2%"]] }] }),
+            json!({ "id": 4, "call": "days", "args": [2026] }),
+            json!({ "id": 5, "call": "fee", "args": ["US", [["US", "3%"], ["US", "4%"]]] }),
+        ],
+    );
+    assert_eq!(
+        out[0]["formulas"][0]["inputs"][1]["kind"],
+        "lookup from text to percent"
+    );
+    assert_eq!(out[1], json!({ "id": 1, "value": { "percent": "2" } }));
+    assert_eq!(out[2], json!({ "id": 2, "value": { "percent": "3" } }));
+    assert_eq!(out[3], json!({ "id": 3, "value": { "percent": "1" } }));
+    assert_eq!(
+        out[4],
+        json!({ "id": 4, "value": { "lookup": [[{ "date": "2026-12-25" }, { "text": "Christmas" }]] } })
+    );
+    assert_eq!(
+        out[5],
+        json!({ "id": 5, "error": "`fees` has the key \"US\" twice." })
+    );
+}
+
+#[test]
 fn many_rows_in_one_request() {
     let out = session(
         LOANS,

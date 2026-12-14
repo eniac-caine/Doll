@@ -680,6 +680,29 @@ impl<'a> Parser<'a> {
 
     fn repeat_stmt(&mut self) -> PResult<StmtKind> {
         self.advance();
+        // `repeat at most 100 times until change < 0.0001 { … }`
+        if self.at_word("at") && self.nth_is_word(1, "most") {
+            let help = "write `repeat at most 100 times until change < 0.0001 { … }`.";
+            self.advance();
+            self.advance();
+            let limit = self.expr()?;
+            self.expect_word("times", Some(help))?;
+            self.expect_word("until", Some(help))?;
+            let condition = self.expr()?;
+            let body = self.block("the condition of `repeat … until`")?;
+            let otherwise = if self.at_kw(K::Otherwise) {
+                self.advance();
+                Some(self.block("otherwise")?)
+            } else {
+                None
+            };
+            return Ok(StmtKind::RepeatUntil {
+                limit,
+                condition,
+                body,
+                otherwise,
+            });
+        }
         let count = self.expr()?;
         self.expect_word("times", Some("write `repeat 12 times { … }`."))?;
         let body = self.block("repeat 12 times")?;
@@ -1160,6 +1183,20 @@ impl<'a> Parser<'a> {
                     span: self.span_from(start),
                 });
             }
+            (T::Name, "lookup") => {
+                let help =
+                    "write `lookup from text to money`: the kind of the keys, then of the values.";
+                self.advance();
+                self.expect_word("from", Some(help))?;
+                let key = self.base_type()?;
+                self.expect_word("to", Some(help))?;
+                let value = self.base_type()?;
+                return Ok(Type {
+                    kind: TypeKind::Lookup(Box::new(key), Box::new(value)),
+                    decimals: None,
+                    span: self.span_from(start),
+                });
+            }
             (T::Name, "list") => {
                 self.advance();
                 self.expect_kw(K::Of, Some("write `list of money`."))?;
@@ -1541,6 +1578,17 @@ impl<'a> Parser<'a> {
                 list: Box::new(list),
                 keys,
             }
+        } else if self.at_word("keyed") {
+            self.advance();
+            self.expect_word(
+                "by",
+                Some("write `accounts keyed by id`: a lookup that finds each account by its id."),
+            )?;
+            let key = self.per_item_expr()?;
+            ExprKind::Keyed {
+                list: Box::new(list),
+                key: Box::new(key),
+            }
         } else if self.at_word("grouped") {
             self.advance();
             self.expect_word(
@@ -1840,6 +1888,9 @@ impl<'a> Parser<'a> {
         if let Some(kind) = self.maths_phrase(word)? {
             return Ok(kind);
         }
+        if let Some(kind) = self.lookup_phrase(word)? {
+            return Ok(kind);
+        }
 
         // `standard deviation of sales`
         if word == "standard"
@@ -1947,7 +1998,7 @@ impl<'a> Parser<'a> {
                 });
             }
             if word != "item" && self.item_index == 0 {
-                let help = "the phrases include `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `first of`, `last of`, `item … of`, `value of`, `text of`, `year of` and `transpose of`.";
+                let help = "the phrases include `keys of`, `values of`, `total of`, `average of`, `largest of`, `smallest of`, `count of`, `median of`, `first of`, `last of`, `item … of`, `value of`, `text of`, `year of` and `transpose of`.";
                 return Err(self.error(
                     t.span,
                     format!("`{word} of …` isn't something Doll knows."),
@@ -2065,6 +2116,90 @@ impl<'a> Parser<'a> {
         }
 
         Ok(ExprKind::Name(name.text))
+    }
+
+    /// `lookup { "EUR" to 1.08; … }`, `lookup key in table`, `keys of table` and
+    /// `values of table`, when `word` starts one of them.
+    fn lookup_phrase(&mut self, word: &str) -> PResult<Option<ExprKind>> {
+        if (word == "keys" || word == "values") && *self.nth_kind(1) == T::Keyword(K::Of) {
+            let part = if word == "keys" {
+                LookupPart::Keys
+            } else {
+                LookupPart::Values
+            };
+            self.advance();
+            self.advance();
+            let table = self.list_operand()?;
+            return Ok(Some(ExprKind::LookupPart {
+                part,
+                table: Box::new(table),
+            }));
+        }
+        if word != "lookup" {
+            return Ok(None);
+        }
+        if *self.nth_kind(1) == T::LBrace {
+            let help = "inside `lookup { }`, write each key, `to`, its value and `;`, such as `lookup { \"EUR\" to 1.08; }`.";
+            let open = self.advance().span;
+            self.advance();
+            let mut entries = Vec::new();
+            while *self.kind() != T::RBrace {
+                if *self.kind() == T::Eof {
+                    return Err(self.error(open, "This `lookup {` is never closed.", None));
+                }
+                let key = self.expr()?;
+                self.expect_word("to", Some(help))?;
+                let value = self.expr()?;
+                self.expect(T::Semicolon, "`;` after the value", Some(help))?;
+                entries.push((key, value));
+            }
+            self.advance();
+            if entries.is_empty() {
+                return Err(self.error(
+                    open,
+                    "A lookup needs at least one key and value.",
+                    Some("Doll works out the kinds of the keys and values from them."),
+                ));
+            }
+            return Ok(Some(ExprKind::Lookup(entries)));
+        }
+        // `lookup "EUR" in rates`. A bracket straight after would be a call of a formula
+        // named `lookup`, and `-` its subtraction.
+        // Nor do the words that may follow a value named `lookup`.
+        const AFTER_VALUE: &[&str] = &[
+            "where",
+            "sorted",
+            "grouped",
+            "keyed",
+            "then",
+            "descending",
+            "ascending",
+            "to",
+            "in",
+            "times",
+            "decimals",
+            "at",
+            "by",
+            "into",
+            "with",
+            "until",
+        ];
+        let after_value = AFTER_VALUE.iter().any(|w| self.nth_is_word(1, w));
+        if starts_value(self.nth_kind(1))
+            && !matches!(self.nth_kind(1), T::LParen | T::Minus)
+            && !after_value
+        {
+            let help = "write `lookup \"EUR\" in rates`: the key, `in`, then the lookup.";
+            self.advance();
+            let key = self.sum()?;
+            self.expect_word("in", Some(help))?;
+            let table = self.list_operand()?;
+            return Ok(Some(ExprKind::LookupKey {
+                key: Box::new(key),
+                table: Box::new(table),
+            }));
+        }
+        Ok(None)
     }
 
     /// Parses an operand of a phrase where `name with …` doesn't make a record.
@@ -2672,6 +2807,74 @@ mod tests {
             .into_iter()
             .map(|d| d.message)
             .collect()
+    }
+
+    // ----- lookups and repeat … until (0.10) -----
+
+    #[test]
+    fn lookups() {
+        assert_eq!(
+            expr("lookup { \"EUR\" to 1.08; \"GBP\" to round r to 2 decimals; }"),
+            "(lookup (\"EUR\" 1.08) (\"GBP\" (round r 2)))"
+        );
+        assert_eq!(
+            expr("lookup \"EUR\" in rates or else 1"),
+            "(or-else (lookup-key \"EUR\" rates) 1)"
+        );
+        assert_eq!(expr("lookup a.id in by_id"), "(lookup-key (. a id) by_id)");
+        assert_eq!(expr("accounts keyed by id"), "(keyed accounts id)");
+        assert_eq!(
+            expr("accounts where open keyed by id"),
+            "(keyed (where accounts open) id)"
+        );
+        assert_eq!(expr("keys of rates"), "(keys rates)");
+        assert_eq!(expr("total of values of rates"), "(total (values rates))");
+        // `lookup`, `keys` and `values` are still names.
+        assert_eq!(expr("lookup + 1"), "(+ lookup 1)");
+        assert_eq!(expr("lookup - 1"), "(- lookup 1)");
+        assert_eq!(expr("lookup(2)"), "(call lookup 2)");
+        assert_eq!(expr("keys + values"), "(+ keys values)");
+        let p = ok("formula f(t as lookup from text to money) { answer 1; }");
+        let StmtKind::Formula { params, .. } = &p.statements[0].kind else {
+            panic!("a formula");
+        };
+        assert_eq!(
+            params[0].ty.as_ref().map(Type::to_text).as_deref(),
+            Some("lookup from text to money")
+        );
+        assert!(problems("x is lookup { };")[0].contains("at least one key"));
+        assert!(problems("x is lookup { \"a\" 1; };")[0].contains("`to`"));
+    }
+
+    #[test]
+    fn repeat_until() {
+        let p = ok(
+            "repeat at most 100 times until change < 0.001 { change becomes change / 2; }\n\
+                    repeat at most n times until done { } otherwise { show \"no\"; }\n\
+                    at is 3;\n\
+                    repeat at times { }",
+        );
+        let StmtKind::RepeatUntil {
+            limit,
+            condition,
+            otherwise,
+            ..
+        } = &p.statements[0].kind
+        else {
+            panic!("repeat … until");
+        };
+        assert_eq!(limit.to_sexpr(), "100");
+        assert_eq!(condition.to_sexpr(), "(< change 0.001)");
+        assert!(otherwise.is_none());
+        assert!(matches!(
+            &p.statements[1].kind,
+            StmtKind::RepeatUntil {
+                otherwise: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(p.statements[3].kind, StmtKind::Repeat { .. }));
+        assert!(problems("repeat at most 5 times { }")[0].contains("`until`"));
     }
 
     // ----- list phrases and write -----

@@ -153,7 +153,7 @@ impl<'p> Checker<'p> {
             return;
         };
         let exact = !matches!(v.ty, Ty::Approximate | Ty::Unknown);
-        let collection = matches!(v.ty, Ty::List(_) | Ty::Matrix(_));
+        let collection = matches!(v.ty, Ty::List(_) | Ty::Matrix(_) | Ty::Lookup(..));
         let phrase = |what: &str| {
             (
                 format!("`{f}` is realtime, so it can't use `{what}`."),

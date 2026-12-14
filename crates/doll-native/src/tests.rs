@@ -45,6 +45,32 @@ formula halve(x as whole) { answer x as approximate / 2; }
 formula whole_of(x as approximate) { answer x as whole; }
 formula twice(x as whole) { answer spread(0 as whole, x) * 2; }
 formula flip(a as yes_no) { answer not a; }
+formula root(x as approximate) {
+    guess starts at x;
+    change starts at x;
+    repeat at most 60 times until change < 0.000000000001 {
+        next is (guess + x / guess) / 2;
+        change becomes abs(next - guess);
+        guess becomes next;
+    }
+    answer guess;
+}
+formula steps(target as whole, limit as whole) {
+    n starts at 0 as whole;
+    repeat at most limit times until n >= target {
+        add 1 to n;
+    } otherwise {
+        answer -1 as whole;
+    }
+    answer n;
+}
+formula strict(target as whole) {
+    n starts at 0 as whole;
+    repeat at most 3 times until n >= target {
+        add 1 to n;
+    }
+    answer n;
+}
 ";
 
 #[test]
@@ -54,9 +80,9 @@ fn every_formula_compiles_for_every_processor() {
     GENERATED.with(|g| g.borrow_mut().clear());
     let native = Native::compile(&parsed.program, &|n| n.parse().ok());
     assert!(native.interpreted.is_empty(), "{:?}", native.interpreted);
-    assert_eq!(native.compiled_names().len(), 11);
+    assert_eq!(native.compiled_names().len(), 14);
     let functions = GENERATED.with(|g| g.borrow().clone());
-    assert_eq!(functions.len(), 11);
+    assert_eq!(functions.len(), 14);
 
     for target in [
         "x86_64-unknown-linux-gnu",
@@ -113,4 +139,36 @@ fn compiled_formulas_answer() {
     );
     assert_eq!(call("flip", &[1]), Some(0));
     assert_eq!(call("twice", &[21]), Some(42));
+
+    // `repeat at most … until`
+    let root = call("root", &[2.0f64.to_bits()])
+        .map(f64::from_bits)
+        .unwrap();
+    assert!((root - std::f64::consts::SQRT_2).abs() < 1e-12, "{root}");
+    assert_eq!(call("steps", &[5, 10]), Some(5));
+    assert_eq!(
+        call("steps", &[0, 0]),
+        Some(0),
+        "a condition already yes runs no pass"
+    );
+    assert_eq!(
+        call("steps", &[5, 3]),
+        Some((-1i64) as u64),
+        "`otherwise` at the limit"
+    );
+    assert_eq!(
+        call("strict", &[3]),
+        Some(3),
+        "the condition is checked after the last pass"
+    );
+    assert_eq!(
+        call("strict", &[4]),
+        None,
+        "the limit goes to the interpreter, which stops"
+    );
+    assert_eq!(
+        call("steps", &[1, (-1i64) as u64]),
+        None,
+        "a negative limit too"
+    );
 }

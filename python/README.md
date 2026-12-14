@@ -19,7 +19,7 @@ The package runs the `doll` command, so install Doll first (one line, see the
 the Doll release, until it is on PyPI:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.9.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.10.0-py3-none-any.whl
 ```
 
 The import name is `doll`. It has no dependencies and works on Python 3.9 or newer.
@@ -43,6 +43,7 @@ lists them; `skipped` says why others can't be called.
 | a choice | the option's name, as `str` | `str` |
 | a record | a `dict` of its fields | `dict` |
 | `list of …` | a `list` | `list` |
+| `lookup from … to …` | a `dict` from keys to values | `dict` |
 | `… or missing` | `None` | `None` |
 
 A formula that fails raises `DollError` with Doll's reason. So does an input of the
@@ -81,7 +82,7 @@ takes single values becomes an Excel function: `=monthly_payment(200000, 6%, 360
 - Times without a zone are read as UTC.
 - Numbers are read as Excel shows them, then worked on exactly; answers come back as
   Excel numbers, dates and text. A problem shows in the cell as `#DOLL: …`.
-- Formulas that take lists or records are left out, with a note in the module.
+- Formulas that take lists, records or lookups are left out, with a note in the module.
 
 ## How it works
 

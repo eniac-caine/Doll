@@ -1373,7 +1373,7 @@ The compiler is written in Rust and makes native code with Cranelift. MIT licenc
 | Exceptions | Replaced by `fail`, which must be handled |
 | Pointers and manual memory | The compiler manages memory safely |
 | Classes and inheritance | Records and formulas are simpler |
-| `while` loops and self-calling formulas | Every program must finish |
+| `while` loops and self-calling formulas | Every program must finish; `repeat at most … until` has a limit |
 | Global changeable values | Formulas can't change things outside themselves |
 | Macros, unsafe code | Too easy to misuse |
 | Formulas as values (closures, callbacks) | Not needed: `derivative of`, `integral of` and `solve` take a calculation and a `by` variable instead |
@@ -1393,7 +1393,7 @@ The compiler is written in Rust and makes native code with Cranelift. MIT licenc
 | **0.7** ✓ | Tables: `where`, `sorted by … then …`, `grouped by`, `each … in`, `first of`, `last of`, aggregates over a calculation (`total of amount in sales`); writing CSV, TSV, Excel and SQLite with `write … to`, exactly and never half-written ([types.md](types.md) §21) |
 | **0.8** ✓ | Finance dates (module `dates`): day-count conventions (ACT/360, ACT/365, ACT/ACT ISDA, 30/360, 30E/360), holiday calendars (TARGET2, US federal, NYSE, UK), business-day rules, schedules; the `time` kind, to the nanosecond, with time zones from a built-in database |
 | **0.9** ✓ | Python and Excel: `doll serve` answers formula calls as JSON lines with exact values; the pure-Python `doll` package (`Money`, `Percent`, `Decimal`, `date`, aware `datetime`, records as `dict`) with `call_many` for many rows; Excel functions generated for xlwings. Later: an Office add-in built on Doll compiled to WebAssembly, for Excel on the web without Python |
-| 0.10 | Lookups (tables keyed by a name or id) and `repeat … until …` with a limit on the steps, keeping the guarantee that every program ends |
+| **0.10** ✓ | Lookups: `lookup from K to V`, written `lookup { "EUR" to 1.08; }` or made with `list keyed by key`, read with `lookup k in t` (which might be missing), `keys of` and `values of`. `repeat at most N times until c { } [otherwise { }]`, which keeps the guarantee that every program ends; the compiler checks that the body changes what `c` reads. Both run in native code where formulas do (types.md §24) |
 | 0.11 | Market data, instruments with tick sizes, trading strategies and risk limits: the same code for backtesting and live trading |
 | Later | Public package registry; native code for every kind (decimals, money, lists) and ahead-of-time compilation through LLVM; optimisation with several variables, complex numbers and a public FFT |
 | 1.0 | Frozen language, full test suite, published speed comparisons with C++, Rust, Java and COBOL |

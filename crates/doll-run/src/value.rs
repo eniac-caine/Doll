@@ -1,6 +1,7 @@
 //! Values a running program works with, and how `show` writes them.
 
 use crate::decimal::Dec;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -25,6 +26,8 @@ pub enum Value {
     Time(i64),
     Random(crate::rng::Rng),
     Matrix(Arc<Matrix>),
+    /// Values found by their keys.
+    Lookup(Arc<Lookup>),
     /// A number with its first derivative and half its second derivative, while
     /// `derivative of` works out a calculation.
     Jet(Arc<Jet>),
@@ -84,6 +87,87 @@ pub fn minor_units(currency: &str) -> u32 {
     }
 }
 
+/// A value of `grouped by` in a form that is equal exactly when the values are, so
+/// `1.5` and `1.50` fall in the same group.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum GroupKey {
+    Number(String),
+    Money(String, Arc<str>),
+    Percent(String),
+    Approximate(u64),
+    Text(Arc<str>),
+    YesNo(bool),
+    Date(i64),
+    Time(i64),
+    Choice(Arc<str>),
+}
+
+/// Exact digits without trailing zeros after the point.
+fn trimmed(digits: String) -> String {
+    if !digits.contains('.') {
+        return if digits == "-0" { "0".into() } else { digits };
+    }
+    let t = digits.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".into() } else { t.to_string() }
+}
+
+pub(crate) fn group_key(v: &Value) -> Option<GroupKey> {
+    Some(match v {
+        Value::Decimal(d) => GroupKey::Number(trimmed(d.to_plain(0))),
+        Value::Whole(n) => GroupKey::Number(n.to_string()),
+        Value::Money(d, c) => GroupKey::Money(trimmed(d.to_plain(0)), c.clone()),
+        Value::Percent(d) => GroupKey::Percent(trimmed(d.to_plain(0))),
+        // `-0` and `0` are the same number.
+        Value::Approx(x) => GroupKey::Approximate(if *x == 0.0 { 0 } else { x.to_bits() }),
+        Value::Text(t) => GroupKey::Text(t.clone()),
+        Value::YesNo(b) => GroupKey::YesNo(*b),
+        Value::Date(d) => GroupKey::Date(*d),
+        Value::Time(t) => GroupKey::Time(*t),
+        Value::Choice(c) => GroupKey::Choice(c.clone()),
+        Value::Jet(j) => return group_key(&j.value),
+        _ => return None,
+    })
+}
+
+/// Keys and their values, in the order they were given, found by key at once.
+#[derive(Debug, Clone)]
+pub struct Lookup {
+    entries: Vec<(Value, Value)>,
+    index: HashMap<GroupKey, usize>,
+}
+
+/// Why keys and values can't make a lookup.
+#[derive(Debug, Clone)]
+pub enum LookupError {
+    /// This key is there twice.
+    Twice(Value),
+    /// A key of a kind that can't be one, such as a list.
+    NotAKey,
+}
+
+impl Lookup {
+    pub fn new(entries: Vec<(Value, Value)>) -> Result<Lookup, LookupError> {
+        let mut index = HashMap::with_capacity(entries.len());
+        for (i, (k, _)) in entries.iter().enumerate() {
+            let key = group_key(k).ok_or(LookupError::NotAKey)?;
+            if index.insert(key, i).is_some() {
+                return Err(LookupError::Twice(k.clone()));
+            }
+        }
+        Ok(Lookup { entries, index })
+    }
+
+    /// The value for `key`, if the lookup has it.
+    pub fn get(&self, key: &Value) -> Option<&Value> {
+        let i = *self.index.get(&group_key(key)?)?;
+        Some(&self.entries[i].1)
+    }
+
+    pub fn entries(&self) -> &[(Value, Value)] {
+        &self.entries
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -134,6 +218,19 @@ impl fmt::Display for Value {
                         write!(f, "{}", m.at(r, c))?;
                     }
                     write!(f, "; ")?;
+                }
+                write!(f, "}}")
+            }
+            // Written the way it is made: `lookup { "EUR" to 1.08; }`.
+            Value::Lookup(l) => {
+                write!(f, "lookup {{ ")?;
+                for (k, v) in l.entries() {
+                    let quoted = |v: &Value| match v {
+                        Value::Text(t) => format!("{t:?}"),
+                        Value::List(_) | Value::Record(_) => format!("({v})"),
+                        other => other.to_string(),
+                    };
+                    write!(f, "{} to {}; ", quoted(k), quoted(v))?;
                 }
                 write!(f, "}}")
             }

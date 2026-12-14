@@ -107,6 +107,7 @@ impl<'p> Checker<'p> {
             ExprKind::Where { .. } => "where",
             ExprKind::Sorted { .. } => "sorted",
             ExprKind::Grouped { .. } => "grouped by",
+            ExprKind::Keyed { .. } => "keyed by",
             _ => "each … in",
         };
         let l = self.expr(list);
@@ -176,6 +177,7 @@ impl<'p> Checker<'p> {
                 let v = self.expr(value);
                 Val::exact(Ty::List(Box::new(v.ty)), v.places)
             }
+            ExprKind::Keyed { key, .. } => self.keyed(key, elem, l.places),
             _ => Val::unknown(),
         };
         self.scopes.pop();

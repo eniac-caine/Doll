@@ -1,7 +1,7 @@
 //! Working with tables (Doll 0.7): `where`, `sorted by`, `grouped by`, `each … in` and
 //! `write … to`.
 
-use crate::value::{Record, Value, minor_units};
+use crate::value::{GroupKey, Lookup, LookupError, Record, Value, group_key, minor_units};
 use crate::{Interp, R, Slot, dates, internal, problem};
 use doll_data::{Kind, Out, Place};
 use doll_syntax::Span;
@@ -14,48 +14,6 @@ use std::sync::Arc;
 /// The record name of a group of `grouped by`. It holds the name mark, so no record a
 /// program defines can have it; it shows as `Group`.
 pub(crate) const GROUP: &str = "Group\u{1f}doll";
-
-/// A value of `grouped by` in a form that is equal exactly when the values are, so
-/// `1.5` and `1.50` fall in the same group.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum GroupKey {
-    Number(String),
-    Money(String, Arc<str>),
-    Percent(String),
-    Approximate(u64),
-    Text(Arc<str>),
-    YesNo(bool),
-    Date(i64),
-    Time(i64),
-    Choice(Arc<str>),
-}
-
-/// Exact digits without trailing zeros after the point.
-fn trimmed(digits: String) -> String {
-    if !digits.contains('.') {
-        return if digits == "-0" { "0".into() } else { digits };
-    }
-    let t = digits.trim_end_matches('0').trim_end_matches('.');
-    if t == "-0" { "0".into() } else { t.to_string() }
-}
-
-fn group_key(v: &Value) -> Option<GroupKey> {
-    Some(match v {
-        Value::Decimal(d) => GroupKey::Number(trimmed(d.to_plain(0))),
-        Value::Whole(n) => GroupKey::Number(n.to_string()),
-        Value::Money(d, c) => GroupKey::Money(trimmed(d.to_plain(0)), c.clone()),
-        Value::Percent(d) => GroupKey::Percent(trimmed(d.to_plain(0))),
-        // `-0` and `0` are the same number.
-        Value::Approx(x) => GroupKey::Approximate(if *x == 0.0 { 0 } else { x.to_bits() }),
-        Value::Text(t) => GroupKey::Text(t.clone()),
-        Value::YesNo(b) => GroupKey::YesNo(*b),
-        Value::Date(d) => GroupKey::Date(*d),
-        Value::Time(t) => GroupKey::Time(*t),
-        Value::Choice(c) => GroupKey::Choice(c.clone()),
-        Value::Jet(j) => return group_key(&j.value),
-        _ => return None,
-    })
-}
 
 impl<'p> Interp<'p, '_> {
     /// Gives `it` and the item's fields their values for the next item.
@@ -137,6 +95,23 @@ impl<'p> Interp<'p, '_> {
             ExprKind::Sorted { list, keys } => {
                 let items = self.list_of(list)?;
                 self.sorted(&items, keys, e.span)?
+            }
+            ExprKind::Keyed { list, key } => {
+                let items = self.list_of(list)?;
+                let keys = self.for_items(&items, |s, _| s.expr(key))?;
+                let entries: Vec<(Value, Value)> =
+                    keys.into_iter().zip(items.iter().cloned()).collect();
+                match Lookup::new(entries) {
+                    Ok(l) => Value::Lookup(Arc::new(l)),
+                    Err(LookupError::Twice(k)) => {
+                        return Err(problem(
+                            format!("Two items have the key {}, but a lookup has one value for each key.", crate::lookups::shown_key(&k)),
+                            key.span,
+                        )
+                        .with_help("use `grouped by` to collect the items that share a key"));
+                    }
+                    Err(LookupError::NotAKey) => return Err(internal(key.span)),
+                }
             }
             ExprKind::Grouped { list, key } => {
                 let items = self.list_of(list)?;

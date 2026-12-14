@@ -65,6 +65,14 @@ formula settle(trade_date as date, at_time as time, open as yes_no) {
 formula later(t as time) {
     answer 1 second after t;
 }
+
+formula fee(region as text, fees as lookup from text to percent) {
+    answer lookup region in fees or else 1%;
+}
+
+formula holidays(year as whole) {
+    answer lookup { 2026-12-25 to "Christmas"; 2026-01-01 to "New Year"; };
+}
 """
 
 
@@ -100,6 +108,15 @@ class DollTests(unittest.TestCase):
         self.assertEqual(self.doll.biggest(loans)["customer"], "A. Shah")
         self.assertIsNone(self.doll.biggest([]))
         self.assertEqual(self.doll.sign("closed"), 0)
+
+    def test_lookups_are_dicts(self):
+        fees = {"EU": Percent("2"), "US": Percent("3")}
+        self.assertEqual(self.doll.fee("US", fees), Percent("3"))
+        self.assertEqual(self.doll.fee("XX", fees), Percent("1"))
+        self.assertEqual(
+            self.doll.holidays(2026),
+            {dt.date(2026, 12, 25): "Christmas", dt.date(2026, 1, 1): "New Year"},
+        )
 
     def test_dates_and_times(self):
         t = dt.datetime(2026, 12, 14, 9, 30, tzinfo=dt.timezone(dt.timedelta(hours=-5)))
@@ -151,7 +168,8 @@ class ExcelTests(unittest.TestCase):
                 f.write(LOANS)
             source = excel.module(path, currency="USD")
             self.assertIn("def monthly_payment(loan, yearly_rate, months):", source)
-            self.assertIn("#   owed: it takes a list or a record", source)
+            self.assertIn("#   owed: it takes a list, a record or a lookup", source)
+            self.assertIn("#   fee: it takes a list, a record or a lookup", source)
 
             fake = types.ModuleType("xlwings")
             fake.func = lambda f: f

@@ -13,6 +13,7 @@ mod data;
 pub mod dates;
 pub mod decimal;
 pub mod hp;
+mod lookups;
 mod matrix;
 pub mod num;
 mod parallel;
@@ -26,7 +27,7 @@ mod value;
 
 pub use decimal::{ArithError, Dec, Rounding};
 pub use session::{FormulaInfo, Session};
-pub use value::{Record, Value, minor_units};
+pub use value::{Lookup, LookupError, Record, Value, minor_units};
 
 use doll_syntax::ast::{
     Aggregate, BinaryOp, Block, Bound, DatePart, DateUnit, Distribution, Expr, ExprKind, Field,
@@ -611,6 +612,41 @@ impl<'p> Interp<'p, '_> {
                     }
                 }
             }
+            StmtKind::RepeatUntil {
+                limit,
+                condition,
+                body,
+                otherwise,
+            } => {
+                let n = self.count(limit, "repeat at most")?;
+                if n < 0 {
+                    return Err(problem(
+                        format!("`repeat at most` needs a count of zero or more, but this is {n}."),
+                        limit.span,
+                    ));
+                }
+                let mut passes = 0;
+                while !self.yes_no(condition)? {
+                    if passes == n {
+                        return match otherwise {
+                            Some(b) => self.block(b, None),
+                            None => Err(problem(
+                                format!(
+                                    "This loop ran {n} {}, its limit, and its condition is still no.",
+                                    if n == 1 { "time" } else { "times" }
+                                ),
+                                condition.span,
+                            )
+                            .with_help("raise the limit, or add `otherwise { … }` after the loop to say what happens then")),
+                        };
+                    }
+                    match self.block(body, None)? {
+                        Flow::Next => {}
+                        done => return Ok(done),
+                    }
+                    passes += 1;
+                }
+            }
             StmtKind::ForRange {
                 var,
                 from,
@@ -888,11 +924,15 @@ impl<'p> Interp<'p, '_> {
                 }
                 items[(i - 1) as usize].clone()
             }
-            ExprKind::Aggregate { kind, list } => {
-                let Value::List(items) = self.expr(list)? else {
-                    return Err(internal(list.span));
-                };
-                self.aggregate(*kind, &items, span)?
+            ExprKind::Aggregate { kind, list } => match self.expr(list)? {
+                Value::List(items) => self.aggregate(*kind, &items, span)?,
+                Value::Lookup(l) if *kind == Aggregate::Count => {
+                    Value::Whole(l.entries().len() as i64)
+                }
+                _ => return Err(internal(list.span)),
+            },
+            ExprKind::Lookup(_) | ExprKind::LookupKey { .. } | ExprKind::LookupPart { .. } => {
+                self.lookup_expr(e)?
             }
             ExprKind::TextOf(inner) => match self.expr(inner)? {
                 Value::Jet(j) => Value::Text(Arc::from(j.value.to_string())),
@@ -918,6 +958,7 @@ impl<'p> Interp<'p, '_> {
             ExprKind::Where { .. }
             | ExprKind::Sorted { .. }
             | ExprKind::Grouped { .. }
+            | ExprKind::Keyed { .. }
             | ExprKind::Each { .. } => self.list_phrase(e)?,
             ExprKind::Missing => Value::Missing,
             ExprKind::Date { year, month, day } => {

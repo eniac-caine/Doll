@@ -23,7 +23,7 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.9 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.10 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
@@ -108,7 +108,7 @@ Nothing else is needed: no Rust and no C compiler. The
 | Mutability | Immutable by default; changing a value has to be declared |
 | Memory | Value semantics, single ownership, memory freed as soon as it's no longer used, no garbage collector |
 | Absence and errors | No null (`missing`), no exceptions (`fail`); both must be handled |
-| Termination | Every program terminates: no `while` loops, no recursion |
+| Termination | Every program terminates: no `while` loops, no recursion; `repeat at most … until` has a limit |
 | Determinism | The same program gives the same result on every machine |
 | Execution | `doll run` runs a program straight away; `doll build` makes a standalone program. Formulas on whole and approximate numbers run as native machine code in both, with exactly the interpreter's results. |
 | Modules | Every file is a module; `shared` exports names; packages with `doll.toml` and a lock file |
@@ -277,9 +277,20 @@ for each payment in payments {
 for each loan in loans at the same time {   // items may run in parallel
     add payment_of(loan) to total;          // added in list order afterwards
 }
+
+repeat at most 100 times until change < 0.000001 {   // until it converges
+    next is (guess + 2 / guess) / 2;
+    change becomes abs(next - guess);
+    guess becomes next;
+} otherwise {
+    show "No answer after 100 steps";
+}
 ```
 
 All loops are bounded. Doll has no `while` loop and no recursion, so every program terminates.
+`repeat at most … until` stops as soon as its condition is `yes`, and never runs more than
+its limit; without `otherwise`, reaching the limit stops the program. Something inside must
+change what the condition reads, or the compiler says the loop could never end early.
 A loop marked `at the same time` always gives exactly the result of working in order: its
 output comes in list order, and outside names change only through `add` and `subtract`.
 
@@ -569,11 +580,29 @@ for each area in sales grouped by region {
 discounts are each round amount * (discount or else 0%) to 2 decimals in sales;
 ```
 
+**Lookups** find a value by its key at once, however many there are:
+
+```doll
+rates is lookup { "EUR" to 1.08; "GBP" to 1.27; "JPY" to 0.0067; };
+rate is lookup "GBP" in rates or else 1;          // missing if the key isn't there
+
+by_id is accounts keyed by id;                     // each account under its id
+owner is (lookup "B-7" in by_id or stop).owner;
+
+show keys of rates, count of rates;                // EUR, GBP, JPY 3
+show total of values of rates;
+```
+
+A lookup's kind is written `lookup from text to decimal`, so formulas can take one. Keys
+are numbers, text, dates, times or choices; two items with one key in `keyed by` stop the
+program (use `grouped by` to collect them).
+
 | Phrase | Gives |
 |---|---|
 | `list where condition` | the items for which the condition is `yes`, in order |
 | `list sorted by key [descending] then key …` | the items in order; ties keep their order. `list sorted` sorts plain values |
 | `list grouped by key` | one group per value, in the order they first appear; each has `key` and `items` |
+| `list keyed by key` | a lookup from each item's key to the item |
 | `each calculation in list` | the calculation for every item |
 | `total of calculation in list` | works for every aggregate: `average of`, `largest of`, `count of`, … |
 | `first of list`, `last of list` | the item, or `missing` if the list is empty |
@@ -680,7 +709,7 @@ Problem on line 7 of shop.doll:
 | Pointers, manual memory, `unsafe` | Memory is managed by the compiler |
 | Classes and inheritance | Records and formulas are enough |
 | Formulas as values (closures) | Calculus and `solve` take a calculation and a `by` variable instead |
-| `while` loops, recursion | Every program must terminate |
+| `while` loops, recursion | Every program must terminate; `repeat at most … until` covers "until it converges" |
 | Global mutable state, macros | Too easy to misuse |
 
 ---
@@ -760,7 +789,7 @@ file is given.
 | Number kinds | `decimal` `whole` `approximate` `as` `with … decimals` `value of` `text of` |
 | Decisions | `if` `otherwise` `check` `when` |
 | Logic | `and` `or` `not` `yes` `no` |
-| Loops | `repeat … times` `for each … from … to` `for each … in` |
+| Loops | `repeat … times` `repeat at most … times until` `for each … from … to` `for each … in` |
 | Formulas | `formula` `answer` `fail` `or else` `or stop` `realtime` |
 | Types | `record` `with` `choice` `missing` |
 | Money | `convert … to … at` `split … into` `round` `half up` `up` `down` `to … decimals` |
@@ -770,7 +799,8 @@ file is given.
 | Matrices | `matrix` `identity` `transpose of` `determinant of` `inverse of` `elementwise product of` `dot of` |
 | Modules | `use` `from` `as` `shared` |
 | Data | `read from … as …` `in` `sheet` `table` `query` `column` `write … to` |
-| Tables | `where` `sorted by` `descending` `then` `grouped by` `each … in` `first of` `last of` `it` |
+| Tables | `where` `sorted by` `descending` `then` `grouped by` `keyed by` `each … in` `first of` `last of` `it` |
+| Lookups | `lookup { … to …; }` `lookup … in` `keys of` `values of` `lookup from … to` |
 | Tests, output | `test` `expect` `show` |
 
 The full specification, including every rule, example and design decision, is in
@@ -791,7 +821,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.7** ✓ | Tables: `where`, `sorted by`, `grouped by`, `each … in`, `first of`; writing CSV, Excel and SQLite; text: `text of`, `+` on texts, module `text` |
 | **0.8** ✓ | Finance dates (module `dates`): day counts, holiday calendars, business-day rules, schedules; times to the nanosecond with time zones |
 | **0.9** ✓ | Python and Excel: `doll serve`, the `doll` Python package (exact `Money`, `Percent`, `Decimal`, dates and times), Excel functions through xlwings |
-| 0.10 | Lookups (a table keyed by name or id) and `repeat … until …` with a limit, so every program still ends |
+| **0.10** ✓ | Lookups (`lookup { "EUR" to 1.08; }`, `accounts keyed by id`, `lookup k in t`) and `repeat at most … times until …`, so every program still ends |
 | 0.11 | Market data, instruments and risk limits, with one codebase for backtest and live |
 | 1.0 | Stable language, full test suite, published benchmarks |
 

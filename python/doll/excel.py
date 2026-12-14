@@ -14,7 +14,7 @@ Excel holds numbers in binary and has no currencies or time zones, so:
   - times without a zone are read as UTC; times come back in UTC;
   - every number is read the way Excel shows it (0.1, not 0.1000000000000000055…), and
     Doll works on it exactly.
-Lists and records can't come from a cell, so formulas that take them are left out, with
+Lists, records and lookups can't come from a cell, so formulas that take them are left out, with
 a note in the module.
 """
 
@@ -154,7 +154,7 @@ def module(path: str, currency: str | None = None) -> str:
     for name, inputs in formulas.items():
         is_choice = {i["name"]: "options" in i for i in described[name]}
         if not all(k in SINGLE_KINDS or is_choice[n] for n, k in inputs):
-            skipped[name] = "it takes a list or a record, which a cell can't hold"
+            skipped[name] = "it takes a list, a record or a lookup, which a cell can't hold"
             continue
         params = ", ".join(n for n, _ in inputs)
         converted = []

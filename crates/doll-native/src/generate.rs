@@ -417,6 +417,14 @@ fn walk_answers(
             StmtKind::Repeat { body, .. } => {
                 walk_answers(&body.statements, scopes, callees, found)?;
             }
+            StmtKind::RepeatUntil {
+                body, otherwise, ..
+            } => {
+                walk_answers(&body.statements, scopes, callees, found)?;
+                if let Some(b) = otherwise {
+                    walk_answers(&b.statements, scopes, callees, found)?;
+                }
+            }
             StmtKind::ForRange { var, body, .. } => {
                 scopes.scopes.push(
                     [(var.text.clone(), (Variable::from_u32(0), Kind::Whole))]
@@ -643,6 +651,63 @@ impl Gen<'_, '_> {
                 self.block(body)?;
                 if !self.done {
                     self.b.ins().jump(head, &[]);
+                    self.done = true;
+                }
+                self.switch(end);
+            }
+            StmtKind::RepeatUntil {
+                limit,
+                condition,
+                body,
+                otherwise,
+            } => {
+                expect(self.kind(limit, Some(Kind::Whole))?, Kind::Whole)?;
+                expect(self.kind(condition, Some(Kind::YesNo))?, Kind::YesNo)?;
+                let n = self.expr(limit, Kind::Whole)?;
+                // A negative limit stops the program: the interpreter says so.
+                let negative = self.b.ins().icmp_imm(IntCC::SignedLessThan, n, 0);
+                self.fail_if(negative);
+                let left = Variable::from_u32(self.scopes.next_var);
+                self.scopes.next_var += 1;
+                self.b.declare_var(left, types::I64);
+                self.b.def_var(left, n);
+                let head = self.b.create_block();
+                let check = self.b.create_block();
+                let inside = self.b.create_block();
+                let limit_reached = self.b.create_block();
+                let end = self.b.create_block();
+                self.b.ins().jump(head, &[]);
+                self.done = true;
+                // The condition comes first: when it is yes, the loop is over.
+                self.switch(head);
+                let c = self.expr(condition, Kind::YesNo)?;
+                self.b.ins().brif(c, end, &[], check, &[]);
+                self.done = true;
+                self.switch(check);
+                let l = self.b.use_var(left);
+                let more = self.b.ins().icmp_imm(IntCC::SignedGreaterThan, l, 0);
+                self.b.ins().brif(more, inside, &[], limit_reached, &[]);
+                self.done = true;
+                self.switch(inside);
+                let l = self.b.use_var(left);
+                let l = self.b.ins().iadd_imm(l, -1);
+                self.b.def_var(left, l);
+                self.block(body)?;
+                if !self.done {
+                    self.b.ins().jump(head, &[]);
+                    self.done = true;
+                }
+                // Out of passes: `otherwise`, or the interpreter stops the program.
+                self.switch(limit_reached);
+                match otherwise {
+                    Some(b) => self.block(b)?,
+                    None => {
+                        self.b.ins().jump(self.fail, &[]);
+                        self.done = true;
+                    }
+                }
+                if !self.done {
+                    self.b.ins().jump(end, &[]);
                     self.done = true;
                 }
                 self.switch(end);

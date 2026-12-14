@@ -51,6 +51,8 @@ pub enum Ty {
         key: Box<Ty>,
         item: Box<Ty>,
     },
+    /// A lookup: values found by their keys, of the first kind.
+    Lookup(Box<Ty>, Box<Ty>),
     /// The answer of a formula that can fail. It must be handled with `or else` or
     /// `or stop` straight away.
     Fallible(Box<Ty>),
@@ -86,6 +88,7 @@ impl Ty {
             Ty::Group { key, item } => {
                 format!("a group of {} by {}", item.plural(), key.describe())
             }
+            Ty::Lookup(k, v) => format!("a lookup from {} to {}", k.plural(), v.plural()),
             Ty::Fallible(t) => format!("{} from a formula that can fail", t.describe()),
             Ty::Unknown => "a value".into(),
         }
@@ -111,6 +114,7 @@ impl Ty {
             Ty::Choice(name) => format!("`{name}` options"),
             Ty::Maybe(t) => format!("{} that might be missing", t.plural()),
             Ty::Group { item, .. } => format!("groups of {}", item.plural()),
+            Ty::Lookup(k, v) => format!("lookups from {} to {}", k.plural(), v.plural()),
             Ty::Fallible(t) => format!("{} from formulas that can fail", t.plural()),
             Ty::Unknown => "values".into(),
         }
@@ -138,6 +142,10 @@ impl Ty {
                 key: Box::new(key.with_currency(currency)),
                 item: Box::new(item.with_currency(currency)),
             },
+            Ty::Lookup(k, v) => Ty::Lookup(
+                Box::new(k.with_currency(currency)),
+                Box::new(v.with_currency(currency)),
+            ),
             other => other.clone(),
         }
     }
@@ -149,6 +157,7 @@ impl Ty {
             Ty::Record { currency, .. } => currency.as_ref(),
             Ty::List(t) | Ty::Maybe(t) | Ty::Matrix(t) => t.currency(),
             Ty::Group { key, item } => item.currency().or_else(|| key.currency()),
+            Ty::Lookup(k, v) => v.currency().or_else(|| k.currency()),
             _ => None,
         }
     }

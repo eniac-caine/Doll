@@ -31,7 +31,7 @@
 //! `{"missing":true}`.
 
 use doll_load::Loaded;
-use doll_run::{Dec, Record, Session, Value};
+use doll_run::{Dec, Lookup, LookupError, Record, Session, Value};
 use doll_syntax::ast::{Field, Name, StmtKind, Type, TypeKind};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
@@ -170,6 +170,48 @@ impl<'p> Kinds<'p> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 Value::List(Arc::new(values))
+            }
+            // An object from text keys to values, or a list of `[key, value]` pairs.
+            TypeKind::Lookup(key_kind, value_kind) => {
+                let j = tagged("lookup").filter(|l| l.is_array()).unwrap_or(j);
+                let pairs: Vec<(Json, &Json)> = match j {
+                    Json::Object(o) => o
+                        .iter()
+                        .map(|(k, v)| (Json::String(k.clone()), v))
+                        .collect(),
+                    Json::Array(items) => items
+                        .iter()
+                        .map(|p| match p.as_array().map(Vec::as_slice) {
+                            Some([k, v]) => Ok((k.clone(), v)),
+                            _ => Err(wrong(
+                                "a lookup: an object, or a list of [key, value] pairs",
+                            )),
+                        })
+                        .collect::<Result<_, _>>()?,
+                    _ => {
+                        return Err(wrong(
+                            "a lookup: an object, or a list of [key, value] pairs",
+                        ));
+                    }
+                };
+                let mut entries = Vec::with_capacity(pairs.len());
+                for (k, v) in pairs {
+                    let key = self.decode(&k, &key_kind.kind, &format!("a key of {what}"))?;
+                    let value =
+                        self.decode(v, &value_kind.kind, &format!("the value for {k} in {what}"))?;
+                    entries.push((key, value));
+                }
+                match Lookup::new(entries) {
+                    Ok(l) => Value::Lookup(Arc::new(l)),
+                    Err(LookupError::Twice(k)) => {
+                        let shown = match &k {
+                            Value::Text(t) => format!("{t:?}"),
+                            other => other.to_string(),
+                        };
+                        return Err(format!("{what} has the key {shown} twice."));
+                    }
+                    Err(LookupError::NotAKey) => return Err(wrong("a lookup")),
+                }
             }
             TypeKind::Named(name) if self.choices.contains_key(name) => {
                 let j = tagged("choice").unwrap_or(j);
@@ -324,6 +366,13 @@ pub fn encode(v: &Value) -> Result<Json, String> {
                 );
             }
             json!({ "matrix": rows })
+        }
+        Value::Lookup(l) => {
+            let mut pairs = Vec::with_capacity(l.entries().len());
+            for (k, v) in l.entries() {
+                pairs.push(json!([encode(k)?, encode(v)?]));
+            }
+            json!({ "lookup": pairs })
         }
         Value::Missing => json!({ "missing": true }),
         Value::Failed(reason) => return Err(reason.to_string()),

@@ -448,6 +448,10 @@ impl Ctx<'_, '_> {
             TypeKind::List(inner) | TypeKind::Maybe(inner) | TypeKind::Matrix(inner) => {
                 self.ty(inner)
             }
+            TypeKind::Lookup(key, value) => {
+                self.ty(key);
+                self.ty(value);
+            }
             _ => {}
         }
     }
@@ -516,6 +520,19 @@ impl Ctx<'_, '_> {
             StmtKind::Repeat { count, body } => {
                 self.expr(count);
                 self.block(body);
+            }
+            StmtKind::RepeatUntil {
+                limit,
+                condition,
+                body,
+                otherwise,
+            } => {
+                self.expr(limit);
+                self.expr(condition);
+                self.block(body);
+                if let Some(b) = otherwise {
+                    self.block(b);
+                }
             }
             StmtKind::ForRange {
                 var,
@@ -810,10 +827,21 @@ impl Ctx<'_, '_> {
                     }
                 }
             }
-            ExprKind::Grouped { list, key } => {
+            ExprKind::Grouped { list, key } | ExprKind::Keyed { list, key } => {
                 self.expr(list);
                 self.expr(key);
             }
+            ExprKind::Lookup(entries) => {
+                for (k, v) in entries {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            ExprKind::LookupKey { key, table } => {
+                self.expr(key);
+                self.expr(table);
+            }
+            ExprKind::LookupPart { table, .. } => self.expr(table),
             ExprKind::Each { value, list } => {
                 self.expr(list);
                 self.expr(value);
