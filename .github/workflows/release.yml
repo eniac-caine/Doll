@@ -25,9 +25,10 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, archive: tar.gz }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, archive: tar.gz }
-          - { target: aarch64-apple-darwin, os: macos-latest, archive: tar.gz }
-          # Built on Apple silicon for Intel Macs; it can't be run on the builder.
-          - { target: x86_64-apple-darwin, os: macos-latest, archive: tar.gz, cross: true }
+          # One Mac builds both Mac downloads: the Intel one is cross-built on Apple
+          # silicon (and can't be run there). GitHub is often short of Mac machines, so a
+          # release waits for one Mac instead of two.
+          - { target: aarch64-apple-darwin, os: macos-latest, archive: tar.gz, also: x86_64-apple-darwin }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, archive: zip }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm, archive: zip }
     steps:
@@ -41,7 +42,7 @@ jobs:
           git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.also && format('{0},{1}', matrix.target, matrix.also) || matrix.target }}
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -53,8 +54,14 @@ jobs:
           fi
       - name: Build
         run: cargo build --release --locked -p doll-cli --target ${{ matrix.target }}
+      - name: Build (${{ matrix.also }})
+        if: matrix.also
+        shell: bash
+        run: |
+          cargo build --release --locked -p doll-cli --target ${{ matrix.also }}
+          # It can't run here, but it must at least be an Intel program.
+          test "$(lipo -archs target/${{ matrix.also }}/release/doll)" = x86_64
       - name: Try it
-        if: ${{ !matrix.cross }}
         shell: bash
         run: |
           doll="$PWD/target/${{ matrix.target }}/release/doll"
@@ -68,12 +75,17 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          name="doll-${{ matrix.target }}.tar.gz"
           mkdir dist
-          tar -czf "dist/$name" -C "target/${{ matrix.target }}/release" doll
-          cd dist
-          if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
-          cat "$name.sha256"
+          for target in ${{ matrix.target }} ${{ matrix.also }}; do
+            name="doll-$target.tar.gz"
+            tar -czf "dist/$name" -C "target/$target/release" doll
+            (
+              cd dist
+              if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
+              cat "$name.sha256"
+            )
+          done
+          ls -l dist
       - name: Package (zip)
         if: matrix.archive == 'zip'
         shell: pwsh
