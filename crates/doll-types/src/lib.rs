@@ -5,6 +5,7 @@
 //! missing) and reports calculations that make no financial sense, such as adding USD to
 //! EUR. The rules are in `docs/types.md`.
 
+mod charts;
 mod data;
 mod library;
 mod lookups;
@@ -1144,6 +1145,7 @@ impl<'p> Checker<'p> {
                 return true;
             }
             StmtKind::Write(w) => self.write_data(w, stmt.span),
+            StmtKind::Chart(c) => self.chart(c, stmt.span),
             StmtKind::Show(values) => {
                 if self.formula.is_some() {
                     self.problem_help(

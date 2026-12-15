@@ -126,6 +126,8 @@ fn work<'p>(
             in_worker: true,
             native: parts.native.clone(),
             strategy: None,
+            quiet: false,
+            charts: Vec::new(),
         };
         let problem = match worker.block(body, Some((var, item.clone()))) {
             Ok(Flow::Next) => None,

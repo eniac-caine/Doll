@@ -122,6 +122,8 @@ pub enum StmtKind {
     Show(Vec<Expr>),
     /// `write sales to "out.csv" [sheet "…" | table "…"] [column "…"];`
     Write(Box<WriteData>),
+    /// `chart line of a, b against x titled "…" to "out.svg";` (Doll 0.12)
+    Chart(Box<ChartData>),
 }
 
 /// The side of an order.
@@ -138,6 +140,58 @@ impl Side {
             Side::Sell => "sell",
         }
     }
+}
+
+/// How a chart draws its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartStyle {
+    Line,
+    Bars,
+    Points,
+}
+
+impl ChartStyle {
+    pub const WORDS: &[&str] = &["line", "bars", "points"];
+
+    pub fn from_word(word: &str) -> Option<ChartStyle> {
+        match word {
+            "line" => Some(ChartStyle::Line),
+            "bars" => Some(ChartStyle::Bars),
+            "points" => Some(ChartStyle::Points),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            ChartStyle::Line => "line",
+            ChartStyle::Bars => "bars",
+            ChartStyle::Points => "points",
+        }
+    }
+}
+
+/// One series of a chart: its values, and the name its legend shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartSeries {
+    pub values: Expr,
+    /// From `named "…"`, or else the calculation as written.
+    pub label: String,
+}
+
+/// What `chart … to` draws, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartData {
+    pub style: ChartStyle,
+    pub series: Vec<ChartSeries>,
+    /// `against …`: where each value goes along the bottom; 1, 2, 3, … without it.
+    pub against: Option<Expr>,
+    /// `titled "…"`
+    pub title: Option<Expr>,
+    /// The .svg file, relative to the file that contains the statement.
+    pub path: Expr,
+    /// The folder of the file that contains the statement; filled in by the loader.
+    pub folder: String,
 }
 
 /// The limits a strategy can declare.

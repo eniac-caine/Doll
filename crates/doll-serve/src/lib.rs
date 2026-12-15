@@ -524,5 +524,7 @@ pub fn serve(loaded: &Loaded, input: impl BufRead, mut out: impl Write) -> io::R
     Ok(())
 }
 
+pub mod repl;
+
 #[cfg(test)]
 mod tests;

@@ -9,6 +9,7 @@
 pub mod approx;
 mod calculus;
 mod calendars;
+mod charts;
 mod data;
 pub mod dates;
 pub mod decimal;
@@ -52,6 +53,19 @@ pub struct Options {
     /// Run every formula in the interpreter, without native code. The results are the
     /// same; this is for comparing and measuring.
     pub interpret_only: bool,
+    /// Top-level statements that start before this place in the program's text run
+    /// quietly: they show, write and draw nothing. `doll repl` uses this to bring back
+    /// what earlier entries named without doing their work again where it shows.
+    pub quiet_before: usize,
+}
+
+pub use charts::Chart;
+
+/// What a run made besides what it showed.
+#[derive(Debug, Clone, Default)]
+pub struct Ran {
+    /// The charts it drew, in order.
+    pub charts: Vec<Chart>,
 }
 
 /// Compiles the formulas of `program` that can run as native machine code.
@@ -76,9 +90,21 @@ pub fn run(program: &Program, out: &mut dyn Write) -> R<()> {
 
 /// Runs a program with `options`.
 pub fn run_with(program: &Program, out: &mut dyn Write, options: &Options) -> R<()> {
+    run_collecting(program, out, options).map(|_| ())
+}
+
+/// Runs a program with `options`, and gives back the charts it drew.
+pub fn run_collecting(program: &Program, out: &mut dyn Write, options: &Options) -> R<Ran> {
     let mut interp = Interp::new(program, out, options);
-    interp.statements(&program.statements).map_err(untag)?;
-    Ok(())
+    for stmt in &program.statements {
+        interp.quiet = stmt.span.start < options.quiet_before;
+        interp
+            .statements(std::slice::from_ref(stmt))
+            .map_err(untag)?;
+    }
+    Ok(Ran {
+        charts: interp.charts,
+    })
 }
 
 /// The result of one `test`.
@@ -149,6 +175,8 @@ impl<'p, 'o> Interp<'p, 'o> {
             in_worker: false,
             native,
             strategy: None,
+            quiet: false,
+            charts: Vec::new(),
         };
         for stmt in &program.statements {
             match &stmt.kind {
@@ -231,6 +259,10 @@ struct Interp<'p, 'o> {
     native: Option<Arc<doll_native::Native>>,
     /// While a strategy decides: its orders and limits so far.
     strategy: Option<market::Run>,
+    /// Running a statement that `doll repl` already ran: show, write and draw nothing.
+    quiet: bool,
+    /// The charts drawn so far.
+    charts: Vec<charts::Chart>,
 }
 
 fn problem(message: impl Into<String>, span: Span) -> Diagnostic {
@@ -719,8 +751,16 @@ impl<'p> Interp<'p, '_> {
                     _ => Err(internal(reason.span)),
                 };
             }
-            StmtKind::Write(w) => self.write_data(w, stmt.span)?,
+            StmtKind::Write(w) => {
+                if !self.quiet {
+                    self.write_data(w, stmt.span)?
+                }
+            }
+            StmtKind::Chart(c) => self.chart(c)?,
             StmtKind::Show(values) => {
+                if self.quiet {
+                    return Ok(Flow::Next);
+                }
                 let mut line = String::new();
                 for (i, e) in values.iter().enumerate() {
                     if i > 0 {

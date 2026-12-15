@@ -241,5 +241,33 @@ class StrategyTests(unittest.TestCase):
                 self.assertIn("beyond the loss limit of 50.00 USD", d["refused"][0]["reason"])
 
 
+class ReplTests(unittest.TestCase):
+    def test_entries_and_charts(self):
+        from doll.repl import Repl
+
+        with tempfile.TemporaryDirectory() as d:
+            with Repl(cwd=d) as doll:
+                self.assertTrue(doll.run("rate is 5%;").ok)
+                self.assertEqual(doll.run("1_000 USD * rate").output, "50.00 USD\n")
+                bad = doll.run("rate * missing_name")
+                self.assertFalse(bad.ok)
+                self.assertIn("missing_name", bad.problem)
+                reply = doll.run('prices are 1, 3, 2;\nchart bars of prices to "p.svg";')
+                self.assertEqual(len(reply.charts), 1)
+                self.assertTrue(reply.charts[0].svg.startswith("<svg"))
+                self.assertTrue(os.path.exists(os.path.join(d, "p.svg")))
+                self.assertIn("prices are 1, 3, 2;", doll.source())
+                self.assertTrue(doll.undo())
+                doll.clear()
+                self.assertEqual(doll.source(), "")
+
+    def test_kernel_spec(self):
+        from doll import kernel
+
+        spec = kernel.kernel_spec()
+        self.assertEqual(spec["language"], "doll")
+        self.assertEqual(spec["argv"][1:3], ["-m", "doll.kernel"])
+
+
 if __name__ == "__main__":
     unittest.main()

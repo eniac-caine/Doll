@@ -608,6 +608,16 @@ impl Ctx<'_, '_> {
                 self.expr(&mut w.value);
                 self.expr(&mut w.path);
             }
+            StmtKind::Chart(c) => {
+                c.folder = self.folder.clone();
+                for s in &mut c.series {
+                    self.expr(&mut s.values);
+                }
+                for e in [&mut c.against, &mut c.title].into_iter().flatten() {
+                    self.expr(e);
+                }
+                self.expr(&mut c.path);
+            }
         }
     }
 

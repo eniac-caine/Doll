@@ -1,4 +1,4 @@
-# Doll type and run-time rules (version 0.11)
+# Doll type and run-time rules (version 0.12)
 
 These are the rules the type checker (`crates/doll-types`) enforces. `doll check`, `doll run`
 and `doll build` apply them once a program parses. The design behind them is in
@@ -607,3 +607,46 @@ is a `list of Bar`, `instrument` an `Instrument`, `cash` money; all three in one
   peak of equity, as a percentage of the peak. `refused` counts the orders refused by
   limits and the limit orders off the tick.
 - Everything is exact: a backtest gives the same result on every machine.
+
+## 26. Charts, `doll repl` and notebooks (0.12)
+
+**`chart line of a, b against x titled t to "file.svg";`** draws one or more lists as an
+SVG picture, which any web browser opens. `line` can be `bars` or `points`.
+
+- Each series is a list of numbers, percentages or money. All the series of one chart
+  measure the same thing, so they share the scale up the side: numbers with numbers
+  (any kind), percentages with percentages, money in one currency. Mixing them is a
+  problem, found before the program runs.
+- `named "…"` after a series gives its name in the legend; without it the series is
+  named by its calculation as written. The legend appears when there are two or more.
+- `against x` places the values along the bottom: a list of numbers, dates, times or
+  text with one item for each value. Without it they go at 1, 2, 3, …. Text is spaced
+  evenly in the order given, and so is everything under `bars`.
+- A series shorter than the others lines up with the end, as a moving average does.
+- `titled` takes text. The file must be text, and a file written out must end in
+  `.svg`. It is relative to the file with the statement, like `write`, and is written
+  whole or not at all.
+- Like `write`, `chart` is a problem inside a formula and inside a loop that runs `at the
+  same time`. The values stay exact; only their places on the picture are approximate,
+  and the same values always draw the same file, byte for byte.
+
+**`doll repl`** runs Doll one entry at a time; `doll repl file.doll` starts with a file.
+
+- The entries kept so far make one program. Each new entry is checked with them, so it
+  can use every name they made, and it is kept only if it passes and runs.
+- An entry that ends with `;` or `}` is statements. Otherwise the calculation after its
+  last statement is shown, and not kept: `rate is 5%;` then `1_000 USD * rate` shows
+  `50.00 USD`. If that calculation can't be shown, the entry is read as a statement, so
+  `rate is 5%` works too. A line that opens a `{` reads on until it is closed.
+- The whole program runs again for each entry, with the earlier entries quiet: they
+  show, write and draw nothing the second time. Doll programs give the same result
+  every run, so their values come back as they were. Only data read from files is read
+  again, and `today` and `now` are the moment of the latest run.
+- A name can't be given a second value, as in any program: `:undo` forgets the last
+  entry, `:clear` all of them, `:source` shows them and `:save f.doll` writes them out.
+- `doll repl --json` speaks JSON lines: `{"code":"…"}` gives
+  `{"output":"…","problem":null,"charts":[{"path":"…","svg":"…"}]}`, and
+  `{"command":"undo"}` (or `clear`, `source`) works on the entries. The Python class
+  `doll.repl.Repl` and the Jupyter kernel `doll.kernel` use it: each notebook cell is one
+  entry, and its charts are shown under it.
+

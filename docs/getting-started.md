@@ -170,6 +170,7 @@ doll test
 | `doll fmt` | lays out every `.doll` file here the standard way (`--check` only reports) |
 | `doll build` | makes a program that runs on its own, without Doll installed |
 | `doll new name` | makes a new project |
+| `doll repl` | type Doll and see each result at once |
 | `doll help` | lists every command |
 
 A single file works too, without a project: write `hello.doll` and run
@@ -235,7 +236,7 @@ write north to "north.xlsx" sheet "North";
 Every formula whose inputs declare their kinds can be called from Python:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.11.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl
 ```
 
 ```python
@@ -248,6 +249,16 @@ with Doll("loans.doll") as loans:
 For Excel, `python -m doll.excel loans.doll --currency USD > loans_excel.py` makes an
 [xlwings](https://www.xlwings.org) module, and the formulas become Excel functions. See
 [python/README.md](../python/README.md).
+
+For notebooks, add the Jupyter kernel and choose "Doll" as a notebook's kernel:
+
+```
+pip install "doll_lang[jupyter] @ https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl"
+python -m doll.kernel install
+```
+
+Each cell builds on the ones before, a last line without `;` shows its value, and
+`chart line of prices to "prices.svg";` draws a chart under the cell.
 
 ## 9. Sharing your program
 

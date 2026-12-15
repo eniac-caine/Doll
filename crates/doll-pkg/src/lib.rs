@@ -13,11 +13,12 @@
 //! ```
 //!
 //! A package shares its names from `lib.doll`; `doll run` with no file runs `main.doll`.
-//! Dependencies come from local folders or Git repositories (fetched with the `git`
-//! command into `.doll/git/` of the package being built) until there is a public
-//! registry.
+//! Dependencies come from local folders, Git repositories (fetched with the `git`
+//! command into `.doll/git/` of the package being built) or the package registry
+//! (`rates = "1.2"`, see [`registry`]).
 
 mod git;
+pub mod registry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -47,7 +48,7 @@ pub enum Source {
         url: String,
         reference: GitRef,
     },
-    /// A version from the public registry, which doesn't exist yet.
+    /// Versions from the package registry, such as `"1.2"`.
     Registry(String),
 }
 
@@ -126,7 +127,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_doc(path: &Path) -> Result<DocumentMut, String> {
+pub(crate) fn read_doc(path: &Path) -> Result<DocumentMut, String> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("Can't read {}: {e}.", path.display()))?;
     text.parse::<DocumentMut>()
@@ -349,6 +350,13 @@ impl Locked {
     fn git(&self) -> Option<(&str, &str)> {
         self.source.strip_prefix("git+")?.rsplit_once('#')
     }
+
+    /// For a registry dependency: the repository, the version and the exact commit.
+    fn registry(&self) -> Option<(&str, &str, &str)> {
+        let (rest, commit) = self.source.strip_prefix("registry+")?.rsplit_once('#')?;
+        let (url, version) = rest.rsplit_once("?version=")?;
+        Some((url, version, commit))
+    }
 }
 
 fn read_lock(root: &Path) -> Result<Vec<Locked>, String> {
@@ -420,16 +428,37 @@ fn is_local(url: &str) -> bool {
 /// aren't here yet, and writes `doll.lock`. With `update`, Git dependencies move to
 /// the latest commit of what they ask for instead of the locked one.
 pub fn resolve(root: &Path, update: bool) -> Result<Resolved, String> {
+    resolve_with(root, update, &registry::location(), &registry::cache())
+}
+
+/// [`resolve`], with the registry at `location`, kept in `cache` when it is a Git
+/// repository.
+pub fn resolve_with(
+    root: &Path,
+    update: bool,
+    location: &str,
+    cache: &Path,
+) -> Result<Resolved, String> {
     let locked = if update { Vec::new() } else { read_lock(root)? };
     let mut locked_commits: HashMap<(String, String), String> = HashMap::new();
+    let mut locked_registry = HashMap::new();
     for l in &locked {
         if let Some((asked, commit)) = l.git() {
             locked_commits.insert((l.name.clone(), asked.to_string()), commit.to_string());
+        }
+        if let Some((url, version, commit)) = l.registry() {
+            locked_registry.insert(
+                l.name.clone(),
+                (url.to_string(), version.to_string(), commit.to_string()),
+            );
         }
     }
     let mut state = State {
         root: root.to_path_buf(),
         locked: locked_commits,
+        locked_registry,
+        registry: (location.to_string(), cache.to_path_buf()),
+        index: None,
         lock: Vec::new(),
         packages: Vec::new(),
         seen: HashMap::new(),
@@ -457,6 +486,12 @@ pub fn resolve(root: &Path, update: bool) -> Result<Resolved, String> {
 struct State {
     root: PathBuf,
     locked: HashMap<(String, String), String>,
+    /// Registry dependencies in `doll.lock`: repository, version and commit, by name.
+    locked_registry: HashMap<String, (String, String, String)>,
+    /// Where the registry is, and where its copy is kept.
+    registry: (String, PathBuf),
+    /// The registry, once a dependency needed it.
+    index: Option<registry::Index>,
     lock: Vec<Locked>,
     packages: Vec<Package>,
     /// Packages already visited, by their real folder.
@@ -464,6 +499,82 @@ struct State {
 }
 
 impl State {
+    /// The registry, brought up to date the first time it is needed.
+    fn index(&mut self) -> Result<&registry::Index, String> {
+        if self.index.is_none() {
+            let (location, cache) = &self.registry;
+            self.index = Some(registry::Index::open(location, cache, true)?);
+        }
+        Ok(self.index.as_ref().expect("opened above"))
+    }
+
+    /// Fetches the version of registry dependency `name` that `text` asks for: its
+    /// folder, how `doll.lock` records it, and the version.
+    fn fetch_registry(
+        &mut self,
+        name: &str,
+        text: &str,
+    ) -> Result<(PathBuf, String, String), String> {
+        let req = registry::Requirement::parse(text).ok_or_else(|| {
+            format!(
+                "`{name} = \"{text}\"` isn't a version Doll understands: write one such as \"1.2\", \"1.2.3\" or \"=1.2.3\"."
+            )
+        })?;
+        let locked = self
+            .locked_registry
+            .get(name)
+            .filter(|(_, v, _)| registry::Version::parse(v).is_some_and(|v| req.matches(v)))
+            .cloned();
+        let (url, version, reference, expected, locked_commit) = match locked {
+            Some((url, version, commit)) => (url, version, GitRef::Default, None, Some(commit)),
+            None => {
+                let index = self.index()?;
+                let entry = index.entry(name)?.ok_or_else(|| {
+                    format!(
+                        "There's no package called `{name}` in the registry ({}). `doll search {name}` looks for similar ones.",
+                        index.location
+                    )
+                })?;
+                let release = entry.best(&req).ok_or_else(|| {
+                    let have: Vec<String> = entry
+                        .versions
+                        .iter()
+                        .map(|r| r.version.to_string())
+                        .collect();
+                    format!(
+                        "No version of `{name}` matches \"{text}\"; the registry has {}.",
+                        if have.is_empty() {
+                            "none".to_string()
+                        } else {
+                            have.join(", ")
+                        }
+                    )
+                })?;
+                (
+                    entry.repository.clone(),
+                    release.version.to_string(),
+                    GitRef::Tag(release.tag.clone()),
+                    release.commit.clone(),
+                    None,
+                )
+            }
+        };
+        let (dir, commit) =
+            git::fetch(&self.root, name, &url, &reference, locked_commit.as_deref())?;
+        if let Some(expected) = expected
+            && expected != commit
+        {
+            return Err(format!(
+                "The registry says `{name}` {version} is commit {expected}, but its tag in {url} now points to {commit}. Doll won't use a tag that moved; ask the package's maker."
+            ));
+        }
+        Ok((
+            dir,
+            format!("registry+{url}?version={version}#{commit}"),
+            version,
+        ))
+    }
+
     fn visit(
         &mut self,
         dir: PathBuf,
@@ -491,6 +602,7 @@ impl State {
                     circle.join(" → ")
                 ));
             }
+            let mut published = None;
             let (dep_dir, lock_source) = match source {
                 Source::Path(p) => {
                     let d = dir.join(p);
@@ -510,11 +622,9 @@ impl State {
                     (d, format!("git+{asked}#{commit}"))
                 }
                 Source::Registry(v) => {
-                    return Err(format!(
-                        "`{name} = \"{v}\"` needs the public package registry, which isn't available yet. \
-                         Give a folder or a Git repository instead: `{name} = {{ path = \"../{name}\" }}` or \
-                         `{name} = {{ git = \"https://…\", tag = \"…\" }}`."
-                    ));
+                    let (d, lock_source, version) = self.fetch_registry(name, v)?;
+                    published = Some(version);
+                    (d, lock_source)
                 }
             };
             if !dep_dir.join(MANIFEST).is_file() {
@@ -529,6 +639,14 @@ impl State {
                     "The package in {} is called `{}`, not `{name}`.",
                     dep_dir.display(),
                     dep.name
+                ));
+            }
+            if let Some(version) = published
+                && dep.version != version
+            {
+                return Err(format!(
+                    "The registry has `{name}` {version}, but the doll.toml at that tag says version {}.",
+                    dep.version
                 ));
             }
             if !dep_dir.join(LIB).is_file() {

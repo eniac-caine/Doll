@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
 __all__ = ["Doll", "DollError", "Money", "Percent", "find_doll", "PROTOCOL"]
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 #: The version of the `doll serve` protocol this package speaks.
 PROTOCOL = 1

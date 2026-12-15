@@ -68,7 +68,7 @@ impl<'p> Interp<'p, '_> {
         Ok(out)
     }
 
-    fn list_of(&mut self, e: &'p Expr) -> R<Arc<Vec<Value>>> {
+    pub(crate) fn list_of(&mut self, e: &'p Expr) -> R<Arc<Vec<Value>>> {
         match self.expr(e)? {
             Value::List(items) => Ok(items),
             _ => Err(internal(e.span)),

@@ -1,0 +1,50 @@
+// charts.doll: draws prices, a backtest's equity and sales by region as SVG pictures,
+// which any web browser opens. They go in the charts folder next to this file.
+
+use market;
+use signal;
+
+bars are read from "data/acme_bars.csv" as Bar in USD or stop;
+closes are each close in bars;
+
+// Two series share one scale. The moving average is shorter, so it lines up with the
+// end of the prices.
+chart line of closes named "close", moving average of closes over 10 named "10-day average"
+    against each time in bars titled "ACME closing prices" to "charts/acme.svg";
+
+// The equity of a simple strategy, close by close.
+strategy trend(bars as list of Bar, position as Position) {
+    limit position to 100;
+    closes are each close in bars;
+    if count of closes >= 10 {
+        price is last of closes or stop;
+        average is last of (moving average of closes over 10) or stop;
+        if price > average and position.quantity == 0 {
+            buy 100;
+        }
+        if price < average and position.quantity > 0 {
+            sell position.quantity;
+        }
+    }
+}
+
+acme is Instrument with symbol "ACME", tick 0.01 USD, multiplier 1, commission 0.01 USD;
+result is backtest trend over bars for acme starting with 50_000 USD;
+chart line of result.equity against each time in bars titled "Equity of `trend`" to "charts/equity.svg";
+show "Profit:", result.profit, "drawdown:", round result.drawdown to 2 decimals;
+
+// Totals by region, as bars.
+record Sale {
+    month as date;
+    region as text;
+    amount as money with 2 decimals;
+    discount as percent or missing;
+    status as text;
+}
+
+sales are read from "data/sales.csv" as Sale in EUR or stop;
+groups are sales grouped by region;
+regions are each key in groups;
+totals are each total of amount in items in groups;
+chart bars of totals against regions titled "Sales by region" to "charts/regions.svg";
+show "Regions:", regions;

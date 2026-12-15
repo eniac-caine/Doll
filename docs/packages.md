@@ -25,6 +25,7 @@ version = "0.1.0"
 [dependencies]
 loan_tools = { path = "../loan_tools" }
 rates = { git = "https://github.com/someone/rates", tag = "v1.2.0" }
+bonds = "1.4"
 ```
 
 - A package name has lower-case letters, digits and `_`, and starts with a letter. It
@@ -48,7 +49,7 @@ rates = { git = "https://github.com/someone/rates", tag = "v1.2.0" }
 | `x = { git = "https://…", tag = "v1.2.0" }` | a tag |
 | `x = { git = "https://…", branch = "main" }` | a branch |
 | `x = { git = "https://…", rev = "4f1c…" }` | one commit |
-| `x = "1.2"` | the public registry, which isn't available yet: this is a problem |
+| `x = "1.2"` or `x = { version = "1.2" }` | the package registry: the newest compatible version |
 
 Git dependencies are fetched with the `git` command and checked out in `.doll/git/` of the
 package being built (`doll new` adds `.doll/` to `.gitignore`). A local folder works as a
@@ -68,24 +69,65 @@ version = "1.2.0"
 source = "git+https://github.com/someone/rates?tag=v1.2.0#4f1c2e…"
 ```
 
-For a Git dependency the lock holds the exact commit. Later builds use that commit, even
+For a Git or registry dependency the lock holds the exact commit; a registry one also
+records its version and repository
+(`source = "registry+https://github.com/someone/bonds?version=1.4.2#9a0c…"`), so a locked
+build needs neither the registry nor its index again. Later builds use that commit, even
 if the tag or branch has moved, so a build gives the same result on every machine and
 every year. `doll update` moves every Git dependency to the latest commit of what it asks
-for and rewrites the lock. Keep `doll.lock` in version control.
+for, and every registry dependency to the newest version it accepts, and rewrites the
+lock. Keep `doll.lock` in version control.
 
 ### Commands
 
 | Command | Does |
 |---|---|
 | `doll new loan_tools` | makes folder `loan_tools` with `doll.toml`, `lib.doll`, `main.doll` and `.gitignore` |
+| `doll add bonds` | adds the newest version from the registry (`doll add bonds@1.4` for compatible versions of 1.4) |
 | `doll add rates --path ../rates` | adds a folder dependency |
 | `doll add rates --git <url> [--tag T \| --branch B \| --rev R]` | adds a Git dependency |
-| `doll update` | moves Git dependencies to their latest commits |
+| `doll update` | moves Git dependencies to their latest commits, and registry ones to the newest compatible version |
+| `doll search bonds` | looks for packages in the registry, by name and description |
+| `doll publish` | shows the registry entry for this package's tagged version (`--to <folder>` writes it into a copy of the registry) |
 | `doll run`, `doll check`, `doll test`, `doll build` | with no file, work on the package's `main.doll` |
 
 `doll add` checks the dependency at once: if it isn't a package, or its name doesn't
 match, `doll.toml` is left as it was. A program made by `doll build` carries every file
 of every package it uses.
+
+### The registry
+
+The registry is an index of packages kept as a Git repository, at
+https://github.com/eniac-caine/doll-registry unless `DOLL_REGISTRY` names another
+repository, or a folder on this computer. Each package's code stays in its own
+repository; the index holds one file per package, `packages/<name>.toml`, that says
+where each version is:
+
+```toml
+name = "bonds"
+description = "Bond prices, yields and durations"
+repository = "https://github.com/someone/bonds"
+
+[[versions]]
+version = "1.4.2"
+tag = "v1.4.2"
+commit = "9a0c…"
+```
+
+- **Versions** have three numbers. `"1.4"` (or `"^1.4"`) takes the newest version from
+  1.4.0 up to, but not including, 2.0.0; `"0.3"` takes 0.3.x only, and `"=1.4.2"` that
+  one version, as with Cargo.
+- **Fetching:** the version's tag is fetched from the package's repository like a Git
+  dependency. If the tag no longer points at the commit the index recorded, or the
+  `doll.toml` there has another version, Doll refuses it.
+- **The index** is kept in `.doll/registry` in your home folder and brought up to date
+  when a dependency isn't in `doll.lock` yet, and by `doll search` and `doll add`.
+  Without a network, the copy already there is used.
+- **Publishing:** put the package in a Git repository others can fetch, give it a
+  `description` in `[package]`, tag the version (`git tag v1.4.2`, then push the tag),
+  and run `doll publish`. It checks the package and prints the index file with the new
+  version added; it becomes public when that file is merged into the registry
+  repository. Published versions are never changed: to fix one, publish the next.
 
 ## 2. Reading data
 

@@ -151,7 +151,8 @@ statement = use
           | record
           | choice
           | show
-          | write ;
+          | write
+          | chart ;
 
 binding      = NAME "is" expr [ decimals ] ";" ;
 list_binding = NAME "are" expr { "," expr } ";" ;
@@ -187,6 +188,9 @@ choice   = "choice" NAME "is" NAME { "," NAME } ";" ;
 show     = "show" expr { "," expr } ";" ;
 write    = "write" expr "to" primary { write_option } ";" ;
 write_option = ( "sheet" | "table" ) TEXT | "column" TEXT ;
+chart    = "chart" ( "line" | "bars" | "points" ) "of" series { "," series }
+           [ "against" expr ] [ "titled" expr ] "to" primary ";" ;
+series   = expr [ "named" TEXT ] ;
 
 use      = "use" TEXT [ "as" NAME ] ";"
          | "use" NAME [ "as" NAME ] ";"
@@ -208,6 +212,8 @@ module `x` under the name `y`; `use x as y from …;` brings in one name under a
 - `write` starts a statement unless `is`, `are`, `starts`, `becomes`, `(`, `.` or `;`
   follows it, so `write` stays an ordinary name. Its options may come in any order, each
   at most once, and only one of `sheet` and `table`; `query` is a problem.
+- `chart` starts a statement under the same rule as `write`. `line`, `bars`, `points`,
+  `named`, `against` and `titled` are ordinary words that mean something only there.
 - `strategy` starts a statement when a name and `(` follow it, and may only appear at
   the top level. `buy`, `sell` and `limit` start a statement under the same rule as
   `write`, so all four stay ordinary names elsewhere: `limit is 5;` is a value.

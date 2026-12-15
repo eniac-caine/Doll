@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12">
+<rect width="720" height="405" fill="#ffffff"/>
+<text x="84" y="28" font-size="16" font-weight="600" fill="#111827">Sales by region</text>
+<line x1="84" y1="353" x2="692" y2="353" stroke="#e5e7eb"/>
+<text x="76" y="357" text-anchor="end" fill="#4b5563">0</text>
+<line x1="84" y1="293.6" x2="692" y2="293.6" stroke="#e5e7eb"/>
+<text x="76" y="297.6" text-anchor="end" fill="#4b5563">10,000</text>
+<line x1="84" y1="234.2" x2="692" y2="234.2" stroke="#e5e7eb"/>
+<text x="76" y="238.2" text-anchor="end" fill="#4b5563">20,000</text>
+<line x1="84" y1="174.8" x2="692" y2="174.8" stroke="#e5e7eb"/>
+<text x="76" y="178.8" text-anchor="end" fill="#4b5563">30,000</text>
+<line x1="84" y1="115.4" x2="692" y2="115.4" stroke="#e5e7eb"/>
+<text x="76" y="119.4" text-anchor="end" fill="#4b5563">40,000</text>
+<line x1="84" y1="56" x2="692" y2="56" stroke="#e5e7eb"/>
+<text x="76" y="60" text-anchor="end" fill="#4b5563">50,000</text>
+<text x="76" y="42" text-anchor="end" fill="#4b5563">EUR</text>
+<line x1="84" y1="353" x2="692" y2="353" stroke="#9ca3af"/>
+<text x="236" y="371" text-anchor="middle" fill="#4b5563">North</text>
+<text x="540" y="371" text-anchor="middle" fill="#4b5563">South</text>
+<rect x="114.4" y="87.19" width="243.2" height="265.81" fill="#2563eb"/>
+<rect x="418.4" y="181.03" width="243.2" height="171.97" fill="#2563eb"/>
+</svg>

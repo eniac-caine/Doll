@@ -22,12 +22,18 @@ Commands:
            (add `--output <path>` to choose where it goes)
   new      Make a new package: `doll new loan_tools`
   add      Add a dependency to this package:
+           `doll add rates` (the newest version in the registry, or `rates@1.2`)
            `doll add rates --path ../rates`
            `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`
   update   Move Git dependencies to their latest commits and rewrite doll.lock
+  search   Look for packages in the registry: `doll search bonds`
+  publish  Show the registry entry that publishes this package's tagged version
+           (add `--to <folder>` to write it into a copy of the registry)
   lsp      Start the language server that editors such as VS Code use
   serve    Let other programs call a file's formulas, as JSON lines on stdin and
            stdout (used by the `doll` package for Python and Excel)
+  repl     Type Doll and see each result at once: `doll repl`, or `doll repl
+           shop.doll` to start with a file (`--json` for notebooks)
   welcome  Show the welcome and how to start
   upgrade  Show how to move to the newest Doll
   tokens   Show how Doll splits a file into tokens
@@ -143,6 +149,7 @@ fn main() -> ExitCode {
         Some("add") => add(&args[1..]),
         Some("fmt") => fmt(&args[1..]),
         Some("serve") => with_target(file, "serve", serve),
+        Some("repl") => repl(&args[1..]),
         Some("lsp") => match doll_lsp::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -151,6 +158,8 @@ fn main() -> ExitCode {
             }
         },
         Some("update") => update(),
+        Some("search") => search(&args[1..]),
+        Some("publish") => publish(&args[1..]),
         Some(other) => usage_error(&format!("`{other}` isn't a doll command.")),
     }
 }
@@ -406,10 +415,20 @@ fn doll_files_in(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 fn add(args: &[String]) -> ExitCode {
-    let help = "Write `doll add rates --path ../rates` or `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`.";
+    let help = "Write `doll add rates` (from the registry), `doll add rates --path ../rates` or `doll add rates --git <url> [--tag v1 | --branch main | --rev <commit>]`.";
     let Some((name, rest)) = args.split_first() else {
         return usage_error(&format!("`doll add` needs a package name. {help}"));
     };
+    let (name, wanted) = match name.split_once('@') {
+        Some((n, v)) => (n.to_string(), Some(v.to_string())),
+        None => (name.clone(), None),
+    };
+    let name = &name;
+    if wanted.is_some() && !rest.is_empty() {
+        return usage_error(&format!(
+            "`{name}@…` picks a version from the registry, so it takes no `--path` or `--git`."
+        ));
+    }
     let mut path = None;
     let mut git = None;
     let mut reference = doll_pkg::GitRef::Default;
@@ -453,7 +472,55 @@ fn add(args: &[String]) -> ExitCode {
         (Some(_), Some(_)) => {
             return usage_error(&format!("Give `--path` or `--git`, not both. {help}"));
         }
-        (None, None) => return usage_error(&format!("Say where `{name}` comes from. {help}")),
+        (None, None) => {
+            let index = match doll_pkg::registry::Index::open(
+                &doll_pkg::registry::location(),
+                &doll_pkg::registry::cache(),
+                true,
+            ) {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let entry = match index.entry(name) {
+                Ok(Some(e)) => e,
+                Ok(None) => {
+                    eprintln!(
+                        "There's no package called `{name}` in the registry ({}). `doll search {name}` looks for similar ones, and `--path` or `--git` adds one from elsewhere.",
+                        index.location
+                    );
+                    return ExitCode::FAILURE;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let version = match &wanted {
+                Some(v) => match doll_pkg::registry::Requirement::parse(v) {
+                    Some(req) if entry.best(&req).is_some() => v.clone(),
+                    Some(_) => {
+                        eprintln!("No version of `{name}` matches \"{v}\".");
+                        return ExitCode::FAILURE;
+                    }
+                    None => {
+                        return usage_error(&format!(
+                            "\"{v}\" isn't a version: write one such as `{name}@1.2` or `{name}@=1.2.3`."
+                        ));
+                    }
+                },
+                None => match entry.newest() {
+                    Some(r) => r.version.to_string(),
+                    None => {
+                        eprintln!("`{name}` has no published versions yet.");
+                        return ExitCode::FAILURE;
+                    }
+                },
+            };
+            doll_pkg::Source::Registry(version)
+        }
     };
     let old = match doll_pkg::add_dependency(&root, name, &source) {
         Ok(old) => old,
@@ -467,7 +534,7 @@ fn add(args: &[String]) -> ExitCode {
             let from = match &source {
                 doll_pkg::Source::Path(p) => p.clone(),
                 doll_pkg::Source::Git { url, .. } => url.clone(),
-                doll_pkg::Source::Registry(v) => v.clone(),
+                doll_pkg::Source::Registry(v) => format!("the registry, version {v}"),
             };
             println!("Added `{name}` from {from}. Use it with `use {name};`.");
             ExitCode::SUCCESS
@@ -478,6 +545,127 @@ fn add(args: &[String]) -> ExitCode {
             eprintln!("{e}");
             eprintln!("doll.toml is unchanged.");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `doll search [words…]`
+fn search(words: &[String]) -> ExitCode {
+    let index = match doll_pkg::registry::Index::open(
+        &doll_pkg::registry::location(),
+        &doll_pkg::registry::cache(),
+        true,
+    ) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let found = match index.search(words) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if found.is_empty() {
+        println!(
+            "No packages in the registry match{}.",
+            if words.is_empty() {
+                String::new()
+            } else {
+                format!(" \"{}\"", words.join(" "))
+            }
+        );
+        return ExitCode::SUCCESS;
+    }
+    let width = found.iter().map(|e| e.name.len()).max().unwrap_or(0);
+    for e in &found {
+        let newest = e
+            .newest()
+            .map(|r| r.version.to_string())
+            .unwrap_or_default();
+        println!("{:width$}  {:8}  {}", e.name, newest, e.description);
+    }
+    ExitCode::SUCCESS
+}
+
+/// `doll publish [--to <folder>]`
+fn publish(args: &[String]) -> ExitCode {
+    let to = match args {
+        [] => None,
+        [flag, dir] if flag == "--to" => Some(PathBuf::from(dir)),
+        _ => {
+            return usage_error(
+                "Write `doll publish`, or `doll publish --to <copy of the registry>`.",
+            );
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let Some(root) = doll_pkg::find_root(&cwd) else {
+        eprintln!("`doll publish` works inside a package: a folder with a doll.toml.");
+        return ExitCode::FAILURE;
+    };
+    let location = match &to {
+        Some(dir) => dir.to_string_lossy().into_owned(),
+        None => doll_pkg::registry::location(),
+    };
+    let index = match doll_pkg::registry::Index::open(&location, &doll_pkg::registry::cache(), true)
+    {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The package must pass its own checks before others can use it.
+    let main = root.join(doll_pkg::LIB);
+    if let Ok(t) = target(Some(&main.to_string_lossy()), "publish")
+        && load_checked(&t, &DiskFiles).is_none()
+    {
+        eprintln!("Fix the problems in {} before publishing.", doll_pkg::LIB);
+        return ExitCode::FAILURE;
+    }
+    let entry = match doll_pkg::registry::entry_to_publish(&root, &index) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let file = doll_pkg::registry::entry_path(&entry.name);
+    let newest = entry.newest().expect("just added");
+    match to {
+        Some(dir) => {
+            let path = dir.join(&file);
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, entry.to_toml()));
+            match written {
+                Ok(()) => {
+                    println!(
+                        "Wrote `{}` {} into {}. Commit it there and open a pull request to publish it.",
+                        entry.name,
+                        newest.version,
+                        path.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Can't write {}: {e}", path.display());
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        None => {
+            println!(
+                "`{}` {} is ready (tag {}). To publish it, put this in {file} of {} with a pull request:\n",
+                entry.name, newest.version, newest.tag, index.location
+            );
+            print!("{}", entry.to_toml());
+            ExitCode::SUCCESS
         }
     }
 }
@@ -743,6 +931,149 @@ fn serve(target: &Target) -> ExitCode {
         _ => ExitCode::FAILURE,
     }
 }
+
+/// `doll repl [--json] [file.doll]`
+fn repl(args: &[String]) -> ExitCode {
+    use doll_serve::repl::{Repl, serve, unfinished};
+    use std::io::BufRead;
+
+    let json = args.iter().any(|a| a == "--json");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    let (main, packages, start) = match rest.as_slice() {
+        [] => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let packages = match doll_pkg::find_root(&cwd) {
+                Some(_) => match target(None, "repl") {
+                    Ok(t) => t.packages,
+                    Err(code) => return code,
+                },
+                None => Packages::default(),
+            };
+            ("repl.doll".to_string(), packages, None)
+        }
+        [other, ..] if other.starts_with('-') => {
+            return usage_error(&format!("`{other}` isn't an option of `doll repl`."));
+        }
+        [file] => match target(Some(file), "repl") {
+            Ok(t) => match std::fs::read_to_string(&t.main) {
+                Ok(text) => (t.main, t.packages, Some(text)),
+                Err(e) => {
+                    eprintln!("Can't read {}: {e}", t.main);
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(code) => return code,
+        },
+        [_, extra, ..] => {
+            return usage_error(&format!(
+                "`doll repl` takes one file, but `{extra}` is a second."
+            ));
+        }
+    };
+    let mut session = Repl::new(&main, packages);
+    let opening = start.map(|text| session.submit(&text));
+
+    if json {
+        if let Some(r) = &opening
+            && let Some(problem) = &r.problem
+        {
+            println!("{}", serde_json::json!({ "error": problem }));
+            return ExitCode::FAILURE;
+        }
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        return match serve(&mut session, stdin.lock(), stdout.lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+
+    println!(
+        "{}",
+        paint(&format!(
+            "{{w}}Doll {}{{0}} {{d}}— type a statement, or a calculation to see its value. {{c}}:help{{0}}{{d}} for more, {{c}}:quit{{0}}{{d}} to leave.{{0}}",
+            env!("CARGO_PKG_VERSION")
+        ))
+    );
+    let report = |reply: &doll_serve::repl::Reply| {
+        print!("{}", reply.output);
+        for chart in &reply.charts {
+            println!(
+                "{}",
+                paint(&format!("{{d}}drew {}{{0}}", chart.path.display()))
+            );
+        }
+        if let Some(problem) = &reply.problem {
+            eprintln!("{problem}");
+        }
+    };
+    if let Some(reply) = &opening {
+        report(reply);
+        if reply.problem.is_some() {
+            return ExitCode::FAILURE;
+        }
+    }
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    loop {
+        print!("{}", paint("{c}doll>{0} "));
+        let _ = std::io::stdout().flush();
+        let Some(Ok(mut entry)) = lines.next() else {
+            println!();
+            return ExitCode::SUCCESS;
+        };
+        while unfinished(&entry) {
+            print!("{}", paint("{d}  ...{0} "));
+            let _ = std::io::stdout().flush();
+            match lines.next() {
+                Some(Ok(more)) => {
+                    entry.push('\n');
+                    entry.push_str(&more);
+                }
+                _ => break,
+            }
+        }
+        let command = entry.trim();
+        match command.split_whitespace().next() {
+            Some(":quit" | ":q" | ":exit") => return ExitCode::SUCCESS,
+            Some(":help") => println!("{REPL_HELP}"),
+            Some(":clear") => {
+                session.clear();
+                println!("Forgot every entry.");
+            }
+            Some(":undo") => {
+                if session.undo() {
+                    println!("Forgot the last entry.");
+                } else {
+                    println!("There's nothing to forget.");
+                }
+            }
+            Some(":source") => println!("{}", session.source()),
+            Some(":save") => match command.split_whitespace().nth(1) {
+                Some(path) => match std::fs::write(path, session.source() + "\n") {
+                    Ok(()) => println!("Saved the entries in {path}."),
+                    Err(e) => eprintln!("Can't save {path}: {e}"),
+                },
+                None => eprintln!("Say where: `:save notes.doll`."),
+            },
+            Some(other) if other.starts_with(':') => {
+                eprintln!("`{other}` isn't a command here; `:help` lists them.")
+            }
+            _ => report(&session.submit(&entry)),
+        }
+    }
+}
+
+const REPL_HELP: &str = "\
+Type a statement, such as `rate is 5%;`, and it is kept: later entries can use it.
+Type a calculation without `;`, such as `1_000 USD * rate`, to see its value.
+A `{` keeps reading lines until its `}`.
+
+  :undo          forget the last entry
+  :clear         forget every entry
+  :source        show the entries so far
+  :save f.doll   save the entries as a program
+  :quit          leave (or press Ctrl+D, or Ctrl+Z then Enter on Windows)";
 
 fn check(target: &Target) -> ExitCode {
     match load_checked(target, &DiskFiles) {

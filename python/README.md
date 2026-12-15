@@ -19,10 +19,11 @@ The package runs the `doll` command, so install Doll first (one line, see the
 the Doll release, until it is on PyPI:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.11.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl
 ```
 
-The import name is `doll`. It has no dependencies and works on Python 3.9 or newer.
+The import name is `doll`. It has no dependencies (the `jupyter` extra adds Jupyter's)
+and works on Python 3.9 or newer.
 Use the package with the Doll version of the same number.
 
 ## Calling formulas
@@ -83,6 +84,34 @@ takes single values becomes an Excel function: `=monthly_payment(200000, 6%, 360
 - Numbers are read as Excel shows them, then worked on exactly; answers come back as
   Excel numbers, dates and text. A problem shows in the cell as `#DOLL: …`.
 - Formulas that take lists, records or lookups are left out, with a note in the module.
+
+## Notebooks and the REPL
+
+`doll.repl.Repl` runs Doll one entry at a time; each entry can use what the earlier
+ones named, and a last line without `;` shows its value:
+
+```python
+from doll.repl import Repl
+
+with Repl() as doll:
+    doll.run("rate is 5%;")
+    reply = doll.run("1_000 USD * rate")
+    print(reply.output)                # 50.00 USD
+    reply.problem                      # None, or why the entry wasn't kept
+    reply.charts                       # charts it drew: .path and .svg
+```
+
+The Jupyter kernel is built on it. Install the package with the `jupyter` extra, then
+tell Jupyter about the kernel once:
+
+```
+pip install "doll_lang[jupyter] @ https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl"
+python -m doll.kernel install            # add --sys-prefix inside a virtual environment
+```
+
+Choose "Doll" as the kernel of a notebook in JupyterLab, Jupyter Notebook or VS Code.
+Each cell builds on the ones before; charts appear under the cell that drew them, and
+`%undo`, `%clear` and `%source` work on the cells kept so far.
 
 ## How it works
 

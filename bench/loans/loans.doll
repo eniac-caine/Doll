@@ -1,0 +1,23 @@
+// 2,000 loans paid off month by month for 30 years at 6% a year, in exact money: each
+// month's interest is rounded to the cent, halves to even, and each loan pays 0.6% of
+// what it borrowed every month.
+
+formula interest_paid(amount as money, months as whole) {
+    payment is round amount * 0.6% to 2 decimals;
+    balance starts at amount;
+    paid starts at amount - amount;
+    repeat months times {
+        interest is round balance * 0.5% to 2 decimals;
+        add interest to paid;
+        balance becomes balance + interest - payment;
+    }
+    answer paid;
+}
+
+total starts at 0 USD;
+i starts at 0;
+repeat 2_000 times {
+    add 1 to i;
+    add interest_paid(100_000.00 USD + 100.03 USD * i, 360) to total;
+}
+show total;

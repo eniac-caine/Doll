@@ -97,6 +97,10 @@ const PHRASES: &[(&str, &str)] = &[
         "write",
         "writes a list to a CSV, Excel or SQLite file: `write sales to \"out.csv\";`",
     ),
+    (
+        "chart",
+        "draws lists as an SVG picture: `chart line of prices against days titled \"Prices\" to \"prices.svg\";` (or `bars`, `points`)",
+    ),
 ];
 
 fn capabilities() -> ServerCapabilities {

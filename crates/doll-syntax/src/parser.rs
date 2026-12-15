@@ -397,6 +397,7 @@ impl<'a> Parser<'a> {
             T::Keyword(K::Add) => self.add_stmt()?,
             T::Keyword(K::Subtract) => self.subtract_stmt()?,
             T::Name if self.at_word("write") && self.write_follows() => self.write_stmt()?,
+            T::Name if self.at_word("chart") && self.write_follows() => self.chart_stmt()?,
             T::Name
                 if self.at_word("strategy")
                     && *self.nth_kind(1) == T::Name
@@ -846,6 +847,80 @@ impl<'a> Parser<'a> {
             quantity,
             price,
         })
+    }
+
+    /// `chart line of a [named "…"], b against x titled "…" to "out.svg";`
+    fn chart_stmt(&mut self) -> PResult<StmtKind> {
+        let help =
+            "write `chart line of prices against days titled \"Prices\" to \"prices.svg\";`.";
+        self.advance();
+        let style_name = self.expect_name("`line`, `bars` or `points`")?;
+        let style = match ChartStyle::from_word(&style_name.text) {
+            Some(s) => s,
+            None => {
+                self.report(
+                    style_name.span,
+                    format!(
+                        "A chart is drawn as a `line`, `bars` or `points`, not `{}`.",
+                        style_name.text
+                    ),
+                    Some(help),
+                );
+                ChartStyle::Line
+            }
+        };
+        self.expect_kw(K::Of, Some(help))?;
+        let mut series = Vec::new();
+        loop {
+            let values = self.expr()?;
+            let label = if self.at_word("named") {
+                self.advance();
+                match self.kind().clone() {
+                    T::Text(t) => {
+                        self.advance();
+                        t
+                    }
+                    _ => {
+                        let found = self.describe_current();
+                        return Err(self.error_here(
+                            format!("`named` needs the series' name in quotes, but found {found}."),
+                            Some("write `named \"Close\"`."),
+                        ));
+                    }
+                }
+            } else {
+                self.src[values.span.start - self.base..values.span.end - self.base].to_string()
+            };
+            series.push(ChartSeries { values, label });
+            if *self.kind() == T::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        let against = if self.at_word("against") {
+            self.advance();
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        let title = if self.at_word("titled") {
+            self.advance();
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        self.expect_word("to", Some(help))?;
+        let path = self.primary()?;
+        self.expect_semicolon();
+        Ok(StmtKind::Chart(Box::new(ChartData {
+            style,
+            series,
+            against,
+            title,
+            path,
+            folder: String::new(),
+        })))
     }
 
     /// `limit position to 100;`

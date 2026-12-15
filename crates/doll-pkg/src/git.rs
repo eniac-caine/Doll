@@ -109,3 +109,48 @@ pub(crate) fn fetch(
     }
     result.map_err(cant)
 }
+
+/// Keeps a copy of the Git repository at `url` in `dir`, up to date with its default
+/// branch: a fresh clone the first time, then a fetch.
+pub(crate) fn mirror(url: &str, dir: &Path) -> Result<(), String> {
+    let same = dir.join(".git").is_dir()
+        && git(&["remote", "get-url", "origin"], Some(dir))
+            .ok()
+            .as_deref()
+            == Some(url);
+    if same {
+        git(&["fetch", "--quiet", "--depth", "1", "origin"], Some(dir))?;
+        git(&["reset", "--quiet", "--hard", "FETCH_HEAD"], Some(dir))?;
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("can't make {}: {e}", parent.display()))?;
+    }
+    let tmp = dir.with_extension(format!("fetching-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let tmp_text = tmp.to_string_lossy().into_owned();
+    git(&["clone", "--quiet", "--depth", "1", url, &tmp_text], None)?;
+    let _ = fs::remove_dir_all(dir);
+    fs::rename(&tmp, dir).map_err(|e| {
+        let _ = fs::remove_dir_all(&tmp);
+        format!("can't move it into place: {e}")
+    })
+}
+
+/// The commit `reference` names in the repository at `dir`.
+pub(crate) fn commit_of(dir: &Path, reference: &str) -> Result<String, String> {
+    git(
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{reference}^{{commit}}"),
+        ],
+        Some(dir),
+    )
+}
+
+/// The URL of the repository's `origin`.
+pub(crate) fn origin(dir: &Path) -> Result<String, String> {
+    git(&["remote", "get-url", "origin"], Some(dir))
+}

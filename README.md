@@ -23,13 +23,14 @@ show "Total:", total;     // Total: 64.77 USD
 
 > **Status:** early development. The language is specified in [docs/DESIGN.md](docs/DESIGN.md)
 > and its grammar and type rules in [docs/grammar.md](docs/grammar.md) and
-> [docs/types.md](docs/types.md). Versions 0.1 to 0.11 are built: `doll run` executes
+> [docs/types.md](docs/types.md). Versions 0.1 to 0.12 are built: `doll run` executes
 > programs with exact decimal arithmetic, `doll check` reports problems without running,
 > `doll test` runs a program's tests, and `doll build` makes a standalone program. Records,
 > choices, `missing`, `fail`, dates, modules, calculus, `solve`, matrices, packages,
 > reading CSV, Excel and SQLite data ([docs/packages.md](docs/packages.md)), filtering,
 > sorting and grouping tables and writing them back to those files, lookups, trading
-> strategies with risk limits and backtests, `realtime` formulas, parallel loops, native
+> strategies with risk limits and backtests, charts, `doll repl` and Jupyter notebooks, a
+> package registry, `realtime` formulas, parallel loops, native
 > code for number formulas and the `maths`, `stats`, `random`, `finance`, `matrix`,
 > `signal`, `dates` and `market` libraries
 > ([docs/library.md](docs/library.md)) all work. Features marked for later versions in the [roadmap](#roadmap) are
@@ -88,6 +89,7 @@ Nothing else is needed: no Rust and no C compiler. The
 - [Working with tables](#working-with-tables)
 - [Trading strategies](#trading-strategies)
 - [Python and Excel](#python-and-excel)
+- [Charts, the REPL and notebooks](#charts-the-repl-and-notebooks)
 - [Safety model](#safety-model)
 - [Deliberately left out](#deliberately-left-out)
 - [How Doll is compiled](#how-doll-is-compiled)
@@ -527,6 +529,10 @@ show monthly_payment(200_000 USD, 6%, 360);      // 1199.10 USD
   dependency from a folder or a Git repository, and `doll.lock` pins exact commits so
   builds can be repeated. `use loan_tools;` brings in what a package shares
   ([docs/packages.md](docs/packages.md)).
+- **The registry** lists published packages: `doll add bonds` adds the newest version,
+  `bonds = "1.4"` in `doll.toml` takes compatible updates, `doll search` finds packages
+  and `doll publish` prepares a new version. The registry is a Git repository of small
+  index files, so it needs no server of its own.
 - Packages follow every Doll rule; none can bring in unsafe code.
 
 **Data** is read from CSV, Excel and SQLite files into records, exactly:
@@ -710,6 +716,41 @@ Details are in [python/README.md](python/README.md) and `crates/doll-serve`.
 
 ---
 
+## Charts, the REPL and notebooks
+
+`chart` draws lists as SVG pictures that any browser opens:
+
+```doll
+closes are each close in bars;
+chart line of closes named "close", moving average of closes over 10 named "10-day average"
+    against each time in bars titled "ACME" to "acme.svg";
+chart bars of totals against regions titled "Sales by region" to "sales.svg";
+```
+
+![ACME closing prices and their 10-day average](examples/charts/acme.svg)
+
+Every series shares one scale, so a chart can't mix money with percentages or two
+currencies; Doll says so before running. A shorter series, such as a moving average,
+lines up with the end.
+
+`doll repl` runs Doll one entry at a time. Statements are kept, and a calculation
+without `;` shows its value:
+
+```
+doll> rate is 5%;
+doll> 1_000 USD * rate
+50.00 USD
+```
+
+**Notebooks:** `pip install "doll-lang[jupyter]"`, then `python -m doll.kernel install`,
+and "Doll" appears as a kernel in JupyterLab, Jupyter Notebook and VS Code. Each cell
+builds on the ones before, and charts appear under the cell that drew them.
+
+**Speed:** `bench/` times the same work in Doll, Python and Rust and checks that every
+answer agrees; the latest results are in [bench/README.md](bench/README.md).
+
+---
+
 ## Safety model
 
 Doll provides the guarantees Rust is known for. The compiler does the work, so the
@@ -821,6 +862,10 @@ doll new   loan_tools     # make a package
 doll add   rates --git <url> --tag v1   # add a dependency (or --path ../rates)
 doll update               # move Git dependencies to their latest commits
 doll serve loans.doll     # let Python, Excel and other programs call its formulas (JSON lines)
+doll repl                 # type Doll and see each result at once (`--json` for notebooks)
+doll search bonds         # look for packages in the registry
+doll add   bonds          # add the newest version from the registry
+doll publish              # prepare this package's tagged version for the registry
 ```
 
 Inside a package, `doll run`, `check`, `test` and `build` work on its `main.doll` when no
@@ -849,6 +894,7 @@ file is given.
 | Tables | `where` `sorted by` `descending` `then` `grouped by` `keyed by` `each … in` `first of` `last of` `it` |
 | Lookups | `lookup { … to …; }` `lookup … in` `keys of` `values of` `lookup from … to` |
 | Trading | `strategy` `buy` `sell` `at` `limit … to` `backtest … over … for … starting with` |
+| Charts | `chart line of` `chart bars of` `chart points of` `named` `against` `titled` `to` |
 | Tests, output | `test` `expect` `show` |
 
 The full specification, including every rule, example and design decision, is in
@@ -871,6 +917,7 @@ The full specification, including every rule, example and design decision, is in
 | **0.9** ✓ | Python and Excel: `doll serve`, the `doll` Python package (exact `Money`, `Percent`, `Decimal`, dates and times), Excel functions through xlwings |
 | **0.10** ✓ | Lookups (`lookup { "EUR" to 1.08; }`, `accounts keyed by id`, `lookup k in t`) and `repeat at most … times until …`, so every program still ends |
 | **0.11** ✓ | Trading: module `market` (bars, instruments, ticks), `strategy` with `buy`, `sell` and risk limits, and `backtest`; the same strategy runs live through `doll serve` and Python |
+| **0.12** ✓ | Charts (`chart line of … to "x.svg"`), `doll repl` and a Jupyter kernel, a package registry (`doll add`, `search`, `publish`), and benchmarks against Python and Rust |
 | 1.0 | Stable language, full test suite, published benchmarks |
 
 Each version fills one gap and moves the minor number on; fixes go out as patches (0.7.1).

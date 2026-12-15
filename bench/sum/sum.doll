@@ -1,0 +1,15 @@
+// The sum of 1 / i² for i from 1 to 20 million, in `approximate` numbers. The formula
+// uses only whole and approximate numbers, so Doll runs it as machine code.
+
+formula basel(n as whole) {
+    total starts at 0 as approximate;
+    i starts at 0 as whole;
+    repeat n times {
+        add 1 to i;
+        x is i as approximate;
+        add 1 / (x * x) to total;
+    }
+    answer total;
+}
+
+show basel(20_000_000);
