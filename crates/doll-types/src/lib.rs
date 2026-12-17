@@ -193,6 +193,13 @@ fn written_places(n: &str) -> u32 {
     n.split_once('.').map_or(0, |(_, f)| f.len() as u32)
 }
 
+/// The digits of a written number from its first non-zero digit to its last, such as 3
+/// for `0.0120` and 1 for `1000`.
+fn significant_digits(n: &str) -> usize {
+    let digits: String = n.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_start_matches('0').trim_end_matches('0').len()
+}
+
 /// The places of the stored value for `with N decimals`: a percentage's places count
 /// percentage points, so its fraction has two more.
 fn stored_places(ty: &Ty, decimals: u32) -> u32 {
@@ -1722,6 +1729,20 @@ impl<'p> Checker<'p> {
     }
 
     fn expr_raw(&mut self, e: &'p Expr) -> Val {
+        if let ExprKind::Number(n) | ExprKind::Money { amount: n, .. } | ExprKind::Percent(n) =
+            &e.kind
+        {
+            let digits = significant_digits(n);
+            if digits > 34 {
+                self.problem_help(
+                    format!(
+                        "Doll keeps numbers exactly with up to 34 significant digits, but this one has {digits}."
+                    ),
+                    e.span,
+                    "leave out digits that don't matter, or work in larger units",
+                );
+            }
+        }
         match &e.kind {
             ExprKind::Number(n) => Val {
                 ty: Ty::Decimal,

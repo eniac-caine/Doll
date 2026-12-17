@@ -109,7 +109,7 @@ impl<'p> Kinds<'p> {
                 let (amount, currency) = match (tagged("money"), j.get("currency")) {
                     (Some(a), Some(Json::String(c))) => (number(a), c.clone()),
                     _ => match j.as_str().and_then(|s| s.trim().rsplit_once(' ')) {
-                        Some((a, c)) => (Dec::parse(a.trim()), c.to_string()),
+                        Some((a, c)) => (Dec::parse_exact(a.trim()), c.to_string()),
                         None => (None, String::new()),
                     },
                 };
@@ -125,7 +125,7 @@ impl<'p> Kinds<'p> {
                     None => j
                         .as_str()
                         .and_then(|s| s.trim().strip_suffix('%'))
-                        .and_then(|p| Dec::parse(p.trim())),
+                        .and_then(|p| Dec::parse_exact(p.trim())),
                 };
                 Value::Percent(
                     points
@@ -304,11 +304,12 @@ impl<'p> Kinds<'p> {
 /// A JSON number, or text that is a plain decimal number.
 fn number(j: &Json) -> Option<Dec> {
     match j {
-        Json::String(s) => Dec::parse(s.trim()),
-        Json::Number(n) => {
-            let text = n.to_string();
-            Dec::parse(&text).or_else(|| n.as_f64().and_then(Dec::from_f64))
-        }
+        // More than 34 significant digits would be rounded, so they aren't accepted.
+        Json::String(s) => Dec::parse_exact(s.trim()),
+        Json::Number(n) => match Dec::parse(&n.to_string()) {
+            Some(d) => (!d.is_inexact()).then_some(d),
+            None => n.as_f64().and_then(Dec::from_f64),
+        },
         _ => None,
     }
 }

@@ -25,6 +25,7 @@ pub fn arith<T>(r: Result<T, ArithError>) -> N<T> {
         ArithError::Overflow => {
             "This result is too large to hold exactly: decimals go up to about 10^6144.".to_string()
         }
+        ArithError::Inexact => crate::decimal::INEXACT.to_string(),
     })
 }
 

@@ -864,3 +864,20 @@ fn text_is_built_from_values_and_joined() {
         "can't use `text of`",
     );
 }
+
+#[test]
+fn written_numbers_fit_in_34_digits() {
+    one(
+        "x is 1.23456789012345678901234567890123456789;",
+        "up to 34 significant digits, but this one has 39",
+    );
+    one(
+        "x is 123456789012345678901234567890.123456 USD;",
+        "but this one has 36",
+    );
+    // Zeros at either end don't count.
+    ok(
+        "x is 1_000_000_000_000_000_000_000_000_000_000_000_000_000; y is 0.000000000000000000000000000000000000001; show x, y;",
+    );
+    ok("x is 1234567890123456789012345678901234; show x;");
+}

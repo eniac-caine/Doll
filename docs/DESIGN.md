@@ -150,9 +150,12 @@ show 1 / 3;          // 0.3333333333333333333333333333333333
 Rules:
 
 1. **Decimal values such as 0.1 and 19.99 are stored exactly.**
-2. **Adding, subtracting and multiplying are exact** whenever the answer fits in 34 digits,
-   which covers every amount of money in the world many times over.
-3. **Division that never ends** (like `1 / 3`) is rounded at the 34th digit with banker's rounding.
+2. **Adding, subtracting and multiplying are always exact.** An answer that would need more
+   than 34 digits (far beyond every amount of money in the world) stops the program
+   instead of being rounded.
+3. **Division that never ends** (like `1 / 3`), powers and functions such as `sqrt` are
+   rounded at the 34th digit with banker's rounding, and so is anything worked out from
+   such a result until it is rounded with `round`.
 4. **Money is never silently inexact.** If a calculation on money would lose a digit, Doll stops with a message.
 5. **Going past the range or dividing by zero stops the program** with a clear message.
 

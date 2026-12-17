@@ -1,6 +1,12 @@
 //! Exact decimal numbers with 34 significant digits, following IEEE 754 decimal128:
-//! values such as 0.1 are stored exactly, `+ - *` are exact whenever the answer fits in
-//! 34 digits, and anything longer is rounded at the 34th digit with banker's rounding.
+//! values such as 0.1 are stored exactly.
+//!
+//! `+ - *` on exact values are always exact: when the answer needs more than 34
+//! significant digits they fail with [`ArithError::Inexact`] instead of rounding.
+//! Division, powers and functions such as `sqrt` may have endless digits; they round at
+//! the 34th digit with banker's rounding and mark the result inexact. Calculations on
+//! an inexact value round in the same way, and `round … to N decimals` makes a value
+//! exact again. So no value is ever rounded silently unless it came from one of those.
 
 use std::cmp::Ordering;
 
@@ -16,6 +22,8 @@ pub enum ArithError {
     /// The result is larger than decimal128 allows.
     Overflow,
     DivideByZero,
+    /// The exact result of `+ - *` on exact values needs more than 34 significant digits.
+    Inexact,
 }
 
 /// How a value exactly halfway between two results is rounded.
@@ -170,6 +178,9 @@ pub struct Dec {
     /// Set for values declared `with N decimals`: they are shown with all `scale`
     /// places, so `3.5000%` stays `3.5000%`. Results of calculations are not fixed.
     fixed: bool,
+    /// Set when the value was rounded at the 34th digit (after division, a power or a
+    /// function), so it may differ from the exact answer.
+    inexact: bool,
 }
 
 impl Dec {
@@ -178,6 +189,7 @@ impl Dec {
         coef: 0,
         scale: 0,
         fixed: false,
+        inexact: false,
     };
 
     pub fn from_i64(n: i64) -> Dec {
@@ -186,7 +198,28 @@ impl Dec {
             coef: n.unsigned_abs() as u128,
             scale: 0,
             fixed: false,
+            inexact: false,
         }
+    }
+
+    /// Whether the value was rounded at the 34th digit somewhere along the way.
+    pub fn is_inexact(self) -> bool {
+        self.inexact
+    }
+
+    /// The same value marked inexact: for constants and search points of numerical
+    /// methods, which are approximations however many digits they have.
+    pub fn approximate(self) -> Dec {
+        Dec {
+            inexact: true,
+            ..self
+        }
+    }
+
+    /// Like [`Dec::parse`], but `None` if the number has more than 34 significant digits,
+    /// so reading it would round it.
+    pub fn parse_exact(text: &str) -> Option<Dec> {
+        Dec::parse(text).filter(|d| !d.inexact)
     }
 
     /// Reads digits with an optional `.` and fraction, such as `1000.50` or `-0.25`.
@@ -219,18 +252,30 @@ impl Dec {
             }
         }
         let scale = frac.len() as i64 - dropped;
-        Dec::make(neg, coef, scale, sticky).ok()
+        Dec::make(neg, coef, scale, sticky, Loss::Mark(false)).ok()
     }
 
     /// Rounds a coefficient to 34 digits and checks the exponent range.
-    /// `sticky` means a non-zero remainder was already dropped below `coef`.
-    fn make(neg: bool, coef: U256, scale: i64, sticky: bool) -> Result<Dec, ArithError> {
+    /// `sticky` means a non-zero remainder was already dropped below `coef`. `loss` says
+    /// whether losing digits is an error or marks the result inexact.
+    fn make(
+        neg: bool,
+        coef: U256,
+        scale: i64,
+        sticky: bool,
+        loss: Loss,
+    ) -> Result<Dec, ArithError> {
         let mut coef = coef;
         let mut scale = scale;
+        let mut lost = sticky;
         let digits = coef.digits();
         if digits > PRECISION {
             let drop = digits - PRECISION;
             let (q, r) = coef.divrem(pow10(drop));
+            lost |= !r.is_zero();
+            if lost && loss == Loss::Refuse {
+                return Err(ArithError::Inexact);
+            }
             coef = q;
             if round_up(q, r, pow10(drop), sticky, Rounding::HalfEven) {
                 coef = coef.add(U256::from(1)).expect("no overflow below 10^35");
@@ -241,6 +286,10 @@ impl Dec {
             }
             scale -= drop as i64;
         }
+        if lost && loss == Loss::Refuse {
+            return Err(ArithError::Inexact);
+        }
+        let inexact = lost || loss == Loss::Mark(true);
         let coef = coef.lo;
         if coef == 0 {
             return Ok(Dec {
@@ -248,6 +297,7 @@ impl Dec {
                 coef: 0,
                 scale: scale.clamp(-6000, 6000) as i32,
                 fixed: false,
+                inexact,
             });
         }
         let exponent = coef.ilog10() as i64 - scale;
@@ -255,14 +305,31 @@ impl Dec {
             return Err(ArithError::Overflow);
         }
         if exponent < MIN_EXPONENT {
-            return Ok(Dec::ZERO);
+            if loss == Loss::Refuse {
+                return Err(ArithError::Inexact);
+            }
+            return Ok(Dec {
+                inexact: true,
+                ..Dec::ZERO
+            });
         }
         Ok(Dec {
             neg,
             coef,
             scale: scale as i32,
             fixed: false,
+            inexact,
         })
+    }
+
+    /// How `+ - *` treat lost digits: an error for two exact values, otherwise the
+    /// result is marked inexact.
+    fn loss(self, o: Dec) -> Loss {
+        if self.inexact || o.inexact {
+            Loss::Mark(true)
+        } else {
+            Loss::Refuse
+        }
     }
 
     /// The same value with exactly `places` decimal places, shown with all of them;
@@ -284,6 +351,7 @@ impl Dec {
             coef,
             scale: places,
             fixed: true,
+            inexact: d.inexact,
         })
     }
 
@@ -308,15 +376,31 @@ impl Dec {
         }
     }
 
+    /// `self + o`; fails with [`ArithError::Inexact`] rather than round two exact values.
     pub fn checked_add(self, o: Dec) -> Result<Dec, ArithError> {
+        self.add_with(o, self.loss(o))
+    }
+
+    fn add_with(self, o: Dec, loss: Loss) -> Result<Dec, ArithError> {
         let scale = self.scale.max(o.scale);
         let a = align(self, scale);
         let b = align(o, scale);
         let (a, b) = match (a, b) {
             (Some(a), Some(b)) => (a, b),
             // One side is so much larger that the other can't change its 34 digits.
-            (None, _) => return Ok(self),
-            (_, None) => return Ok(o),
+            (None, _) | (_, None) => {
+                let (big, small) = if a.is_none() { (self, o) } else { (o, self) };
+                if small.is_zero() {
+                    return Ok(big);
+                }
+                if loss == Loss::Refuse {
+                    return Err(ArithError::Inexact);
+                }
+                return Ok(Dec {
+                    inexact: true,
+                    ..big
+                });
+            }
         };
         let (neg, coef) = if self.neg == o.neg {
             (self.neg, a.add(b).ok_or(ArithError::Overflow)?)
@@ -325,19 +409,41 @@ impl Dec {
         } else {
             (o.neg, b.sub(a))
         };
-        Dec::make(neg, coef, scale as i64, false)
+        Dec::make(neg, coef, scale as i64, false, loss)
     }
 
     pub fn checked_sub(self, o: Dec) -> Result<Dec, ArithError> {
         self.checked_add(o.negate())
     }
 
+    /// `self × o`; fails with [`ArithError::Inexact`] rather than round two exact values.
     pub fn checked_mul(self, o: Dec) -> Result<Dec, ArithError> {
+        self.mul_with(o, self.loss(o))
+    }
+
+    /// `self + o` for numerical methods and library functions whose results have
+    /// unbounded scale: digits past the 34th are rounded and the result marked inexact.
+    pub fn add_round(self, o: Dec) -> Result<Dec, ArithError> {
+        self.add_with(o, Loss::Mark(self.inexact || o.inexact))
+    }
+
+    /// `self - o`, rounding like [`Dec::add_round`].
+    pub fn sub_round(self, o: Dec) -> Result<Dec, ArithError> {
+        self.add_round(o.negate())
+    }
+
+    /// `self × o`, rounding like [`Dec::add_round`].
+    pub fn mul_round(self, o: Dec) -> Result<Dec, ArithError> {
+        self.mul_with(o, Loss::Mark(self.inexact || o.inexact))
+    }
+
+    fn mul_with(self, o: Dec, loss: Loss) -> Result<Dec, ArithError> {
         Dec::make(
             self.neg != o.neg,
             U256::product(self.coef, o.coef),
             self.scale as i64 + o.scale as i64,
             false,
+            loss,
         )
     }
 
@@ -346,8 +452,9 @@ impl Dec {
             return Err(ArithError::DivideByZero);
         }
         let ideal = self.scale as i64 - o.scale as i64;
+        let loss = Loss::Mark(self.inexact || o.inexact);
         if self.is_zero() {
-            return Dec::make(false, U256::ZERO, ideal.max(0), false);
+            return Dec::make(false, U256::ZERO, ideal.max(0), false, loss);
         }
         let da = U256::from(self.coef).digits();
         let db = U256::from(o.coef).digits();
@@ -364,7 +471,7 @@ impl Dec {
         let mut scale = ideal + k as i64;
         let neg = self.neg != o.neg;
         if !r.is_zero() {
-            return Dec::make(neg, q, scale, true);
+            return Dec::make(neg, q, scale, true, loss);
         }
         // Exact: drop trailing zeros down to the natural scale, so 7 / 2 is 3.5.
         while scale > ideal {
@@ -375,21 +482,23 @@ impl Dec {
             q = q10;
             scale -= 1;
         }
-        Dec::make(neg, q, scale, false)
+        Dec::make(neg, q, scale, false, loss)
     }
 
-    /// `self ^ n` for a whole number `n`.
+    /// `self ^ n` for a whole number `n`. Like division, it may round at the 34th digit,
+    /// and then marks the result inexact.
     pub fn pow(self, n: i64) -> Result<Dec, ArithError> {
         let mut result = Dec::from_i64(1);
         let mut base = self;
         let mut e = n.unsigned_abs();
+        let mark = Loss::Mark(self.inexact);
         while e > 0 {
             if e & 1 == 1 {
-                result = result.checked_mul(base)?;
+                result = result.mul_with(base, mark)?;
             }
             e >>= 1;
             if e > 0 {
-                base = base.checked_mul(base)?;
+                base = base.mul_with(base, mark)?;
             }
         }
         if n < 0 {
@@ -420,7 +529,7 @@ impl Dec {
             q
         };
         // At most 34 digits plus one carry; `make` handles the rare 35th digit.
-        Dec::make(self.neg, q, places as i64, false).unwrap_or(self)
+        Dec::make(self.neg, q, places as i64, false, Loss::Mark(false)).unwrap_or(self)
     }
 
     pub fn is_integer(self) -> bool {
@@ -515,7 +624,8 @@ impl Dec {
     }
 
     pub fn compare(self, o: Dec) -> Ordering {
-        match self.checked_sub(o) {
+        // Only the sign of the difference matters, so it may round.
+        match self.add_with(o.negate(), Loss::Mark(true)) {
             Ok(d) if d.is_zero() => Ordering::Equal,
             Ok(d) if d.is_negative() => Ordering::Less,
             Ok(_) => Ordering::Greater,
@@ -535,6 +645,22 @@ impl PartialEq for Dec {
     fn eq(&self, o: &Dec) -> bool {
         self.compare(*o) == Ordering::Equal
     }
+}
+
+/// What Doll says when exact `+ - *` would need more than 34 significant digits.
+pub const INEXACT: &str =
+    "This result needs more than 34 significant digits, so Doll can't keep it exact.";
+/// The help that goes with [`INEXACT`].
+pub const INEXACT_HELP: &str = "round a value first with `round … to N decimals`, or work in larger units (thousands instead of units)";
+
+/// What to do when a result needs more than 34 significant digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    /// Fail with [`ArithError::Inexact`].
+    Refuse,
+    /// Round, and mark the result inexact. `true` marks it inexact even if nothing is
+    /// lost this time, because an input already was.
+    Mark(bool),
 }
 
 /// The coefficient of `d` at a larger `scale`, if it fits in 76 digits.
@@ -623,6 +749,72 @@ mod tests {
             "1851851835185185183518518518351851" // 1851851835185185183518518518351851.0 exactly
         );
         assert_eq!(show(d("0.1").checked_mul(d("0.1"))), "0.01");
+    }
+
+    #[test]
+    fn exact_values_never_lose_digits() {
+        let a = d("123456789012345678.123456789");
+        let b = d("987654321098765432.987654321");
+        assert_eq!(a.checked_mul(b).unwrap_err(), ArithError::Inexact);
+        let big = d("1234567890123456789012345678901234");
+        assert_eq!(big.checked_add(d("0.5")).unwrap_err(), ArithError::Inexact);
+        assert_eq!(
+            big.checked_sub(d("0.0000000000000000000000000000000000000001"))
+                .unwrap_err(),
+            ArithError::Inexact
+        );
+        // Exact results with many trailing zeros are fine, and so is adding zero.
+        assert_eq!(
+            show(big.checked_add(d("6"))),
+            "1234567890123456789012345678901240"
+        );
+        assert_eq!(
+            show(big.checked_add(Dec::ZERO)),
+            "1234567890123456789012345678901234"
+        );
+        assert!(!big.checked_mul(d("10")).unwrap().is_inexact());
+        // Comparisons still work across very different sizes.
+        assert_eq!(
+            d("0.0000000000000000000000000000000000000001").compare(big),
+            Ordering::Less
+        );
+        assert_eq!(
+            big.compare(d("0.0000000000000000000000000000000000000001")),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn division_marks_results_inexact() {
+        let third = d("1").checked_div(d("3")).unwrap();
+        assert!(third.is_inexact());
+        assert!(!d("7").checked_div(d("2")).unwrap().is_inexact());
+        // An inexact value may round again, and stays marked.
+        let x = third.checked_mul(d("3")).unwrap();
+        assert!(x.is_inexact());
+        assert_eq!(show(Ok(x)), "0.9999999999999999999999999999999999");
+        // Rounding makes it exact again.
+        let r = third.round(2, Rounding::HalfEven);
+        assert!(!r.is_inexact());
+        assert_eq!(show(Ok(r)), "0.33");
+        // Powers round like division.
+        assert!(d("1.005").pow(360).unwrap().is_inexact());
+        assert!(!d("1.5").pow(2).unwrap().is_inexact());
+    }
+
+    #[test]
+    fn reading_long_numbers() {
+        assert!(
+            Dec::parse("1.23456789012345678901234567890123456789")
+                .unwrap()
+                .is_inexact()
+        );
+        assert_eq!(
+            Dec::parse_exact("1.23456789012345678901234567890123456789"),
+            None
+        );
+        assert!(Dec::parse_exact("1000000000000000000000000000000000000000").is_some());
+        assert!(Dec::parse_exact("0.1").is_some());
     }
 
     #[test]

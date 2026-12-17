@@ -47,8 +47,10 @@ fn jet(value: Value, d1: Num, d2: Num) -> Value {
     Value::Jet(Arc::new(Jet { value, d1, d2 }))
 }
 
+/// A constant of a numerical method (a tolerance, the golden ratio). It is marked
+/// inexact, so the points it leads to may round at the 34th digit like any approximation.
 fn dec(text: &str) -> Num {
-    Num::Exact(Dec::parse(text).unwrap_or(Dec::ZERO))
+    Num::Exact(Dec::parse(text).unwrap_or(Dec::ZERO).approximate())
 }
 
 fn pi_like(k: Num) -> Num {

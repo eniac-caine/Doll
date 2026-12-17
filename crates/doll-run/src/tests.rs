@@ -314,8 +314,23 @@ fn formulas_that_fail() {
 fn money_never_silently_loses_a_cent() {
     stops(
         "x is 1_000_000_000_000_000_000_000_000_000_000_000 USD; show x + 0.01 USD;",
-        "too large to keep every cent exactly",
+        "more than 34 significant digits",
     );
+    // Exact numbers never lose digits: a result that doesn't fit stops the program.
+    stops(
+        "show 123456789012345678.123456789 * 987654321098765432.987654321;",
+        "more than 34 significant digits, so Doll can't keep it exact",
+    );
+    stops(
+        "x is 1234567890123456789012345678901234; show x + 0.5;",
+        "more than 34 significant digits",
+    );
+    // Division may round at the 34th digit, and `round` makes the result exact again.
+    shows(
+        "show (1 / 3) * 3;",
+        "0.9999999999999999999999999999999999\n",
+    );
+    shows("show round (1 / 3) * 3 to 2 decimals;", "1\n");
     shows(
         "show 100 USD / 3;",
         "33.33333333333333333333333333333333 USD\n",

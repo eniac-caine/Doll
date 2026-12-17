@@ -21,8 +21,11 @@ pub enum MathError {
 }
 
 impl From<ArithError> for MathError {
-    fn from(_: ArithError) -> MathError {
-        MathError::Overflow
+    fn from(e: ArithError) -> MathError {
+        match e {
+            ArithError::Inexact => MathError::Domain(crate::decimal::INEXACT.into()),
+            _ => MathError::Overflow,
+        }
     }
 }
 

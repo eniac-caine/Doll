@@ -80,7 +80,8 @@ fn number_text(s: &str) -> Option<String> {
 }
 
 fn decimal(s: &str) -> Option<Dec> {
-    Dec::parse(&number_text(s)?)
+    // A number with more than 34 significant digits isn't read: it would be rounded.
+    Dec::parse_exact(&number_text(s)?)
 }
 
 /// The currencies a symbol can stand for.

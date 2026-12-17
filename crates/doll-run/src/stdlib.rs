@@ -33,6 +33,7 @@ fn arith<T>(r: Result<T, crate::decimal::ArithError>) -> L<T> {
     r.or_else(|e| match e {
         crate::decimal::ArithError::DivideByZero => Err("You can't divide by zero.".into()),
         crate::decimal::ArithError::Overflow => overflow(),
+        crate::decimal::ArithError::Inexact => Err(crate::decimal::INEXACT.into()),
     })
 }
 
@@ -119,7 +120,7 @@ fn sort(items: &[Value]) -> L<Vec<Num>> {
 fn mean_exact(xs: &[Dec]) -> L<Dec> {
     let mut sum = Dec::ZERO;
     for x in xs {
-        sum = arith(sum.checked_add(*x))?;
+        sum = arith(sum.add_round(*x))?;
     }
     arith(sum.checked_div(Dec::from_i64(xs.len() as i64)))
 }
@@ -135,8 +136,8 @@ fn variance_exact(xs: &[Dec]) -> L<Dec> {
     let m = mean_exact(xs)?;
     let mut sum = Dec::ZERO;
     for x in xs {
-        let d = arith(x.checked_sub(m))?;
-        sum = arith(sum.checked_add(arith(d.checked_mul(d))?))?;
+        let d = arith(x.sub_round(m))?;
+        sum = arith(sum.add_round(arith(d.mul_round(d))?))?;
     }
     arith(sum.checked_div(Dec::from_i64(xs.len() as i64 - 1)))
 }
@@ -186,17 +187,17 @@ fn percentile_of(items: &[Value], p: Dec) -> L<Value> {
     let sorted = sort(items)?;
     let like = &items[0];
     let n = sorted.len() as i64;
-    let rank = arith(p.checked_mul(Dec::from_i64(n - 1)))?;
+    let rank = arith(p.mul_round(Dec::from_i64(n - 1)))?;
     let lo = rank
         .round(0, Rounding::Down)
         .to_i64()
         .unwrap_or(0)
         .clamp(0, n - 1);
     let hi = (lo + 1).min(n - 1);
-    let frac = arith(rank.checked_sub(Dec::from_i64(lo)))?;
+    let frac = arith(rank.sub_round(Dec::from_i64(lo)))?;
     Ok(match (sorted[lo as usize], sorted[hi as usize]) {
         (Num::Exact(a), Num::Exact(b)) => {
-            let v = arith(a.checked_add(arith(arith(b.checked_sub(a))?.checked_mul(frac))?))?;
+            let v = arith(a.add_round(arith(arith(b.sub_round(a))?.mul_round(frac))?))?;
             rewrap(like, v)
         }
         (Num::Approx(a), Num::Approx(b)) => Value::Approx(a + (b - a) * frac.to_f64()),
@@ -514,7 +515,7 @@ fn stats(name: &str, a: &[Value]) -> L<Value> {
             }
             let x = exact(&a[0])?;
             Ok(Value::Decimal(arith(
-                arith(x.checked_sub(mean_exact(&xs)?))?.checked_div(sd),
+                arith(x.sub_round(mean_exact(&xs)?))?.checked_div(sd),
             )?))
         }
         "correlation" | "covariance" | "regression" => {
@@ -574,8 +575,8 @@ fn stats(name: &str, a: &[Value]) -> L<Value> {
             let (mx, my) = (mean_exact(&xs)?, mean_exact(&ys)?);
             let mut sum = Dec::ZERO;
             for (x, y) in xs.iter().zip(&ys) {
-                let p = arith(arith(x.checked_sub(mx))?.checked_mul(arith(y.checked_sub(my))?))?;
-                sum = arith(sum.checked_add(p))?;
+                let p = arith(arith(x.sub_round(mx))?.mul_round(arith(y.sub_round(my))?))?;
+                sum = arith(sum.add_round(p))?;
             }
             let cov = arith(sum.checked_div(Dec::from_i64(xs.len() as i64 - 1)))?;
             let (vx, vy) = (variance_exact(&xs)?, variance_exact(&ys)?);
@@ -587,7 +588,7 @@ fn stats(name: &str, a: &[Value]) -> L<Value> {
                             "`correlation` needs lists whose items aren't all the same.".into()
                         );
                     }
-                    let denominator = math(hp::sqrt(arith(vx.checked_mul(vy))?))?;
+                    let denominator = math(hp::sqrt(arith(vx.mul_round(vy))?))?;
                     Ok(Value::Decimal(arith(cov.checked_div(denominator))?))
                 }
                 _ => {
@@ -595,11 +596,11 @@ fn stats(name: &str, a: &[Value]) -> L<Value> {
                         return Err("`regression` needs x values that aren't all the same.".into());
                     }
                     let slope = arith(cov.checked_div(vx))?;
-                    let intercept = arith(my.checked_sub(arith(slope.checked_mul(mx))?))?;
+                    let intercept = arith(my.sub_round(arith(slope.mul_round(mx))?))?;
                     let r2 = if vy.is_zero() {
                         Dec::from_i64(1)
                     } else {
-                        arith(arith(cov.checked_mul(cov))?.checked_div(arith(vx.checked_mul(vy))?))?
+                        arith(arith(cov.mul_round(cov))?.checked_div(arith(vx.mul_round(vy))?))?
                     };
                     regression(intercept, slope, r2)
                 }
@@ -650,7 +651,7 @@ fn one() -> Dec {
 
 /// (1 + r)^n for any n.
 fn growth(r: Dec, n: Dec) -> L<Dec> {
-    math(hp::power(arith(one().checked_add(r))?, n))
+    math(hp::power(arith(one().add_round(r))?, n))
 }
 
 fn d(x: i64) -> Dec {
@@ -669,15 +670,15 @@ fn checked_count(v: &Value, what: &str) -> L<i64> {
 
 /// Net present value of `flows`, the first at time 0, at a rate per period.
 fn npv_exact(r: Dec, flows: &[Dec]) -> L<Dec> {
-    let base = arith(one().checked_add(r))?;
+    let base = arith(one().add_round(r))?;
     if base.is_zero() {
         return Err("A rate of -100% makes every later amount worth nothing.".into());
     }
     let mut sum = Dec::ZERO;
     let mut factor = one();
     for f in flows {
-        sum = arith(sum.checked_add(arith(f.checked_div(factor))?))?;
-        factor = arith(factor.checked_mul(base))?;
+        sum = arith(sum.add_round(arith(f.checked_div(factor))?))?;
+        factor = arith(factor.mul_round(base))?;
     }
     Ok(sum)
 }
@@ -736,18 +737,22 @@ fn solve_rate(
             b = m;
         }
     }
-    let mut r = Dec::from_f64(0.5 * (a + b)).ok_or_else(internal)?;
+    let mut r = Dec::from_f64(0.5 * (a + b))
+        .ok_or_else(internal)?
+        .approximate();
     // Newton with a numerical derivative, in exact decimals.
-    let h = Dec::parse("0.000000000001").ok_or_else(internal)?;
+    let h = Dec::parse("0.000000000001")
+        .ok_or_else(internal)?
+        .approximate();
     for _ in 0..6 {
         let v = exact(r)?;
-        let v2 = exact(arith(r.checked_add(h))?)?;
-        let slope = arith(arith(v2.checked_sub(v))?.checked_div(h))?;
+        let v2 = exact(arith(r.add_round(h))?)?;
+        let slope = arith(arith(v2.sub_round(v))?.checked_div(h))?;
         if slope.is_zero() {
             break;
         }
         let step = arith(v.checked_div(slope))?;
-        r = arith(r.checked_sub(step))?;
+        r = arith(r.sub_round(step))?;
     }
     // Keep 20 significant figures of the rate: more than any finance figure needs, and
     // free of the noise below the solver's tolerance.
@@ -791,15 +796,15 @@ fn black_scholes(a: &[Value]) -> L<(BlackScholes, Arc<str>)> {
         }
     }
     let root_t = math(hp::sqrt(t))?;
-    let sig_root_t = arith(sigma.checked_mul(root_t))?;
-    let half_var = arith(arith(sigma.checked_mul(sigma))?.checked_div(d(2)))?;
+    let sig_root_t = arith(sigma.mul_round(root_t))?;
+    let half_var = arith(arith(sigma.mul_round(sigma))?.checked_div(d(2)))?;
     let ln_sk = math(hp::ln(arith(s.checked_div(k))?))?;
     let d1 = arith(
-        arith(ln_sk.checked_add(arith(arith(r.checked_add(half_var))?.checked_mul(t))?))?
+        arith(ln_sk.add_round(arith(arith(r.add_round(half_var))?.mul_round(t))?))?
             .checked_div(sig_root_t),
     )?;
-    let d2 = arith(d1.checked_sub(sig_root_t))?;
-    let discount = math(hp::exp(arith(r.checked_mul(t))?.negate()))?;
+    let d2 = arith(d1.sub_round(sig_root_t))?;
+    let discount = math(hp::exp(arith(r.mul_round(t))?.negate()))?;
     Ok((
         BlackScholes {
             call,
@@ -819,13 +824,13 @@ fn black_scholes(a: &[Value]) -> L<(BlackScholes, Arc<str>)> {
 
 fn bs_price(b: &BlackScholes) -> L<Dec> {
     let n = |x: Dec| math(hp::normal_cdf(x));
-    let kd = arith(b.k.checked_mul(b.discount))?;
+    let kd = arith(b.k.mul_round(b.discount))?;
     if b.call {
-        arith(arith(b.s.checked_mul(n(b.d1)?))?.checked_sub(arith(kd.checked_mul(n(b.d2)?))?))
+        arith(arith(b.s.mul_round(n(b.d1)?))?.sub_round(arith(kd.mul_round(n(b.d2)?))?))
     } else {
         arith(
-            arith(kd.checked_mul(n(b.d2.negate())?))?
-                .checked_sub(arith(b.s.checked_mul(n(b.d1.negate())?))?),
+            arith(kd.mul_round(n(b.d2.negate())?))?
+                .sub_round(arith(b.s.mul_round(n(b.d1.negate())?))?),
         )
     }
 }
@@ -874,22 +879,22 @@ fn bond_flows(
     let coupon_rate = exact(coupon_rate)?;
     let years = checked_count(years, "years")?;
     let frequency = checked_count(frequency, "frequency")?;
-    let coupon = arith(arith(face.checked_mul(coupon_rate))?.checked_div(d(frequency)))?;
+    let coupon = arith(arith(face.mul_round(coupon_rate))?.checked_div(d(frequency)))?;
     let periods = years.checked_mul(frequency).ok_or_else(internal)?;
     Ok((face, coupon, periods, frequency, cur))
 }
 
 fn bond_price_exact(face: Dec, coupon: Dec, n: i64, per: Dec) -> L<Dec> {
-    let base = arith(one().checked_add(per))?;
+    let base = arith(one().add_round(per))?;
     let mut price = Dec::ZERO;
     let mut factor = one();
     for t in 1..=n {
-        factor = arith(factor.checked_mul(base))?;
+        factor = arith(factor.mul_round(base))?;
         let mut flow = coupon;
         if t == n {
-            flow = arith(flow.checked_add(face))?;
+            flow = arith(flow.add_round(face))?;
         }
-        price = arith(price.checked_add(arith(flow.checked_div(factor))?))?;
+        price = arith(price.add_round(arith(flow.checked_div(factor))?))?;
     }
     Ok(price)
 }
@@ -903,29 +908,27 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             let v = if r.is_zero() {
                 match name {
                     "pmt" => arith(amount.checked_div(d(n)))?,
-                    _ => arith(amount.checked_mul(d(n)))?,
+                    _ => arith(amount.mul_round(d(n)))?,
                 }
             } else {
-                let g = arith(arith(one().checked_add(r))?.pow(n))?;
+                let g = arith(arith(one().add_round(r))?.pow(n))?;
                 match name {
                     // payment = amount · r / (1 − (1 + r)^−n)
                     "pmt" => {
                         let ginv = arith(one().checked_div(g))?;
                         arith(
-                            arith(amount.checked_mul(r))?
-                                .checked_div(arith(one().checked_sub(ginv))?),
+                            arith(amount.mul_round(r))?.checked_div(arith(one().sub_round(ginv))?),
                         )?
                     }
                     "pv" => {
                         let ginv = arith(one().checked_div(g))?;
                         arith(
-                            arith(amount.checked_mul(arith(one().checked_sub(ginv))?))?
-                                .checked_div(r),
+                            arith(amount.mul_round(arith(one().sub_round(ginv))?))?.checked_div(r),
                         )?
                     }
-                    _ => arith(
-                        arith(amount.checked_mul(arith(g.checked_sub(one()))?))?.checked_div(r),
-                    )?,
+                    _ => {
+                        arith(arith(amount.mul_round(arith(g.sub_round(one()))?))?.checked_div(r))?
+                    }
                 }
             };
             Ok(Value::Money(v, c))
@@ -934,7 +937,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             let (amount, c) = money(&a[0])?;
             let r = exact(&a[1])?;
             let n = exact(&a[2])?;
-            Ok(Value::Money(arith(amount.checked_mul(growth(r, n)?))?, c))
+            Ok(Value::Money(arith(amount.mul_round(growth(r, n)?))?, c))
         }
         "npv" => {
             let r = exact(&a[0])?;
@@ -964,7 +967,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             let exact_npv = |r: Dec| -> L<Dec> {
                 let mut sum = Dec::ZERO;
                 for (f, t) in flows.iter().zip(&times) {
-                    sum = arith(sum.checked_add(arith(f.checked_div(growth(r, *t)?))?))?;
+                    sum = arith(sum.add_round(arith(f.checked_div(growth(r, *t)?))?))?;
                 }
                 Ok(sum)
             };
@@ -986,7 +989,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             let times = year_fractions(list(&a[2])?, flows.len())?;
             let mut sum = Dec::ZERO;
             for (f, t) in flows.iter().zip(&times) {
-                sum = arith(sum.checked_add(arith(f.checked_div(growth(r, *t)?))?))?;
+                sum = arith(sum.add_round(arith(f.checked_div(growth(r, *t)?))?))?;
             }
             Ok(Value::Money(sum, c))
         }
@@ -1002,14 +1005,14 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             let mut balance = amount;
             let mut rows = Vec::with_capacity(n as usize);
             for i in 1..=n {
-                let interest = arith(balance.checked_mul(r))?.round(places, Rounding::HalfEven);
-                let mut principal = arith(payment.checked_sub(interest))?;
+                let interest = arith(balance.mul_round(r))?.round(places, Rounding::HalfEven);
+                let mut principal = arith(payment.sub_round(interest))?;
                 if i == n {
                     // The last payment clears what is left, so no cent is lost.
                     principal = balance;
                 }
-                let paid = arith(interest.checked_add(principal))?;
-                balance = arith(balance.checked_sub(principal))?;
+                let paid = arith(interest.add_round(principal))?;
+                balance = arith(balance.sub_round(principal))?;
                 rows.push(installment(i, paid, interest, principal, balance, &c));
             }
             Ok(Value::List(Arc::new(rows)))
@@ -1021,28 +1024,28 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             if name == "bond_price" {
                 return Ok(Value::Money(price, c));
             }
-            let base = arith(one().checked_add(per))?;
+            let base = arith(one().add_round(per))?;
             let mut sum = Dec::ZERO;
             let mut factor = one();
             for t in 1..=n {
-                factor = arith(factor.checked_mul(base))?;
+                factor = arith(factor.mul_round(base))?;
                 let mut flow = coupon;
                 if t == n {
-                    flow = arith(flow.checked_add(face))?;
+                    flow = arith(flow.add_round(face))?;
                 }
                 let weight = if name == "duration" {
                     d(t)
                 } else {
-                    arith(d(t).checked_mul(d(t + 1)))?
+                    arith(d(t).mul_round(d(t + 1)))?
                 };
                 sum = arith(
-                    sum.checked_add(arith(arith(flow.checked_mul(weight))?.checked_div(factor))?),
+                    sum.add_round(arith(arith(flow.mul_round(weight))?.checked_div(factor))?),
                 )?;
             }
             let v = if name == "duration" {
                 arith(arith(sum.checked_div(price))?.checked_div(d(frequency)))?
             } else {
-                let base2 = arith(base.checked_mul(base))?;
+                let base2 = arith(base.mul_round(base))?;
                 arith(
                     arith(arith(sum.checked_div(base2))?.checked_div(price))?
                         .checked_div(d(frequency * frequency)),
@@ -1069,7 +1072,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             };
             let exact_f = |y: Dec| -> L<Dec> {
                 let per = arith(y.checked_div(d(frequency)))?;
-                arith(bond_price_exact(face, coupon, n, per)?.checked_sub(price))
+                arith(bond_price_exact(face, coupon, n, per)?.sub_round(price))
             };
             match solve_rate(&f, &exact_f, -0.99 * fq, 100.0)? {
                 Some(y) => Ok(Value::Percent(y)),
@@ -1086,9 +1089,8 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
             if days < 0 {
                 return Err("The settlement date must be on or after the last coupon date.".into());
             }
-            let v = arith(
-                arith(arith(face.checked_mul(rate))?.checked_mul(d(days)))?.checked_div(d(365)),
-            )?;
+            let v =
+                arith(arith(arith(face.mul_round(rate))?.mul_round(d(days)))?.checked_div(d(365)))?;
             Ok(Value::Money(v, c))
         }
         "black_scholes" | "delta" | "finance_gamma" | "vega" | "theta" | "rho" => {
@@ -1101,41 +1103,40 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                 "delta" => Value::Decimal(if b.call {
                     n(b.d1)?
                 } else {
-                    arith(n(b.d1)?.checked_sub(one()))?
+                    arith(n(b.d1)?.sub_round(one()))?
                 }),
-                "finance_gamma" => Value::Decimal(arith(pdf.checked_div(arith(
-                    arith(b.s.checked_mul(b.sigma))?.checked_mul(b.root_t),
-                )?))?),
+                "finance_gamma" => Value::Decimal(arith(
+                    pdf.checked_div(arith(arith(b.s.mul_round(b.sigma))?.mul_round(b.root_t))?),
+                )?),
                 // Per percentage point of volatility.
                 "vega" => Value::Money(
                     arith(
-                        arith(arith(b.s.checked_mul(pdf))?.checked_mul(b.root_t))?
-                            .checked_div(hundred),
+                        arith(arith(b.s.mul_round(pdf))?.mul_round(b.root_t))?.checked_div(hundred),
                     )?,
                     c,
                 ),
                 // Per calendar day.
                 "theta" => {
                     let decay = arith(
-                        arith(arith(b.s.checked_mul(pdf))?.checked_mul(b.sigma))?
-                            .checked_div(arith(b.root_t.checked_mul(d(2)))?),
+                        arith(arith(b.s.mul_round(pdf))?.mul_round(b.sigma))?
+                            .checked_div(arith(b.root_t.mul_round(d(2)))?),
                     )?
                     .negate();
-                    let carry = arith(arith(b.r.checked_mul(b.k))?.checked_mul(b.discount))?;
+                    let carry = arith(arith(b.r.mul_round(b.k))?.mul_round(b.discount))?;
                     let v = if b.call {
-                        arith(decay.checked_sub(arith(carry.checked_mul(n(b.d2)?))?))?
+                        arith(decay.sub_round(arith(carry.mul_round(n(b.d2)?))?))?
                     } else {
-                        arith(decay.checked_add(arith(carry.checked_mul(n(b.d2.negate())?))?))?
+                        arith(decay.add_round(arith(carry.mul_round(n(b.d2.negate())?))?))?
                     };
                     Value::Money(arith(v.checked_div(d(365)))?, c)
                 }
                 // Per percentage point of the rate.
                 _ => {
-                    let base = arith(arith(b.k.checked_mul(b.t))?.checked_mul(b.discount))?;
+                    let base = arith(arith(b.k.mul_round(b.t))?.mul_round(b.discount))?;
                     let v = if b.call {
-                        arith(base.checked_mul(n(b.d2)?))?
+                        arith(base.mul_round(n(b.d2)?))?
                     } else {
-                        arith(base.checked_mul(n(b.d2.negate())?))?.negate()
+                        arith(base.mul_round(n(b.d2.negate())?))?.negate()
                     };
                     Value::Money(arith(v.checked_div(hundred))?, c)
                 }
@@ -1170,7 +1171,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                         Value::Decimal(t),
                     ];
                     let (b, _) = black_scholes(&args)?;
-                    arith(bs_price(&b)?.checked_sub(price))
+                    arith(bs_price(&b)?.sub_round(price))
                 } else {
                     Ok(Dec::ZERO)
                 }
@@ -1190,7 +1191,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                     return Err("A return can't be worked out from a price of zero.".into());
                 }
                 out.push(Value::Percent(arith(
-                    arith(w[1].checked_div(w[0]))?.checked_sub(one()),
+                    arith(w[1].checked_div(w[0]))?.sub_round(one()),
                 )?));
             }
             Ok(Value::List(Arc::new(out)))
@@ -1210,7 +1211,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                 if let Some(k) = peak
                     && !k.is_zero()
                 {
-                    let fall = arith(arith(k.checked_sub(p))?.checked_div(k))?;
+                    let fall = arith(arith(k.sub_round(p))?.checked_div(k))?;
                     if fall.compare(worst) == Ordering::Greater {
                         worst = fall;
                     }
@@ -1226,7 +1227,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                 return Err("`sharpe` needs returns that aren't all the same.".into());
             }
             Ok(Value::Decimal(arith(
-                arith(mean_exact(&rs)?.checked_sub(rf))?.checked_div(sd),
+                arith(mean_exact(&rs)?.sub_round(rf))?.checked_div(sd),
             )?))
         }
         "value_at_risk" => {
@@ -1240,7 +1241,7 @@ fn finance(name: &str, a: &[Value]) -> L<Value> {
                     confidence.times_100().to_plain(0)
                 ));
             }
-            let tail = arith(one().checked_sub(confidence))?;
+            let tail = arith(one().sub_round(confidence))?;
             match percentile_of(list(&a[0])?, tail)? {
                 Value::Percent(p) if p.is_negative() => Ok(Value::Percent(p.negate())),
                 Value::Percent(_) => Ok(Value::Percent(Dec::ZERO)),

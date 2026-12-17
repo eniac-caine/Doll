@@ -284,6 +284,7 @@ fn arith_error(e: ArithError, span: Span) -> Diagnostic {
             "This result is too large to hold exactly: decimals go up to about 10^6144.",
             span,
         ),
+        ArithError::Inexact => problem(decimal::INEXACT, span).with_help(decimal::INEXACT_HELP),
     }
 }
 

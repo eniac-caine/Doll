@@ -451,9 +451,18 @@ compare.
 
 **Arithmetic**
 
-- `decimal` and money use exact decimal arithmetic with 34 significant digits, like IEEE 754
-  decimal128. `0.1 + 0.2` is exactly `0.3`. Results longer than 34 digits, such as `1 / 3`,
-  are rounded at the 34th digit with banker's rounding.
+- `decimal`, percentages and money use exact decimal arithmetic with 34 significant
+  digits, like IEEE 754 decimal128. `0.1 + 0.2` is exactly `0.3`.
+- **`+`, `-` and `*` on exact values never round.** A result that would need more than 34
+  significant digits stops the program: "This result needs more than 34 significant
+  digits, so Doll can't keep it exact." A written number with more than 34 significant
+  digits is a problem before the program runs, and data with one isn't read.
+- **Only `/`, `^` and library functions round**, because their results can have endless
+  digits (`1 / 3`): at the 34th digit, with banker's rounding. Their results have no fixed
+  number of places (§14), so they reach a value declared `with N decimals` only through an
+  explicit `round`. Calculations on such a result round in the same way, so
+  `(1 / 3) * 3` is `0.9999999999999999999999999999999999`, and `round … to N decimals`
+  makes a value exact again.
 - `whole` uses 64-bit integers; going past ±9223372036854775807 stops the program.
 - `approximate` uses 64-bit binary floating point; a result that is not a number or is
   infinite stops the program.
