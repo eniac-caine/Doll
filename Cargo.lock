@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "doll-cli"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-load",
  "doll-lsp",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "doll-data"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "calamine",
  "rusqlite",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "doll-load"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-syntax",
  "doll-types",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "doll-lsp"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-load",
  "doll-pkg",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "doll-native"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "doll-pkg"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-syntax",
  "toml_edit",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "doll-run"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-data",
  "doll-load",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "doll-serve"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-load",
  "doll-run",
@@ -431,14 +431,14 @@ dependencies = [
 
 [[package]]
 name = "doll-syntax"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "jiff",
 ]
 
 [[package]]
 name = "doll-types"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "doll-syntax",
 ]

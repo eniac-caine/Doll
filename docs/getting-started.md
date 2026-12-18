@@ -236,7 +236,7 @@ write north to "north.xlsx" sheet "North";
 Every formula whose inputs declare their kinds can be called from Python:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.1-py3-none-any.whl
 ```
 
 ```python
@@ -253,7 +253,7 @@ For Excel, `python -m doll.excel loans.doll --currency USD > loans_excel.py` mak
 For notebooks, add the Jupyter kernel and choose "Doll" as a notebook's kernel:
 
 ```
-pip install "doll_lang[jupyter] @ https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl"
+pip install "doll_lang[jupyter] @ https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.1-py3-none-any.whl"
 python -m doll.kernel install
 ```
 

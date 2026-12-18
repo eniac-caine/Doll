@@ -19,7 +19,7 @@ The package runs the `doll` command, so install Doll first (one line, see the
 the Doll release, until it is on PyPI:
 
 ```
-pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl
+pip install https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.1-py3-none-any.whl
 ```
 
 The import name is `doll`. It has no dependencies (the `jupyter` extra adds Jupyter's)
@@ -105,7 +105,7 @@ The Jupyter kernel is built on it. Install the package with the `jupyter` extra,
 tell Jupyter about the kernel once:
 
 ```
-pip install "doll_lang[jupyter] @ https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.0-py3-none-any.whl"
+pip install "doll_lang[jupyter] @ https://github.com/eniac-caine/Doll/releases/latest/download/doll_lang-0.12.1-py3-none-any.whl"
 python -m doll.kernel install            # add --sys-prefix inside a virtual environment
 ```
 
